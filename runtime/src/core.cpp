@@ -68,10 +68,15 @@ void log_ring_write(int fd, void (*out)(int, const char*, size_t)) {
     }
 }
 
+char g_fatal_text[512];
+
 void fatal(const char* fmt, ...) {
     {
         std::lock_guard<std::mutex> lk(g_log_mutex);
         va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(g_fatal_text, sizeof g_fatal_text, fmt, ap);
+        va_end(ap);
         va_start(ap, fmt);
 #ifdef __ANDROID__
         __android_log_vprint(ANDROID_LOG_FATAL, "wwhd", fmt, ap);

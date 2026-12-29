@@ -10,7 +10,10 @@
 #include <io.h>
 #include <sys/stat.h>
 #endif
+#include <atomic>
+#include <csignal>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include "platform/host.h"
 #ifdef _WIN32
@@ -158,18 +161,79 @@ static void win_crash_out(int fd, const char* s, size_t n) {
     if (fd >= 0) _write(fd, s, (unsigned)n);
 }
 static void win_crash_log_only(int fd, const char* s, size_t n) { if (fd >= 0) _write(fd, s, (unsigned)n); }
-static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ex) {
-    auto code=ex->ExceptionRecord->ExceptionCode;
+// The game was started without a console: say that it stopped, why, and where the report is. Not in test runs or the
+// checks the setup makes
+static bool g_only_a_check = false;
+static void tell_player(const char* why, const char* report) {
+    if (g_only_a_check) return;
+    for (const char* name : {"WWHD_HIDDEN_WINDOWS", "WWHD_NO_CRASH_DIALOG"})
+        if (const char* e = getenv(name); e && *e && strcmp(e, "0")) return;
+    wchar_t text[2048], reason[600], file[96], folder[MAX_PATH];
+    if (!MultiByteToWideChar(CP_UTF8, 0, why, -1, reason, 600)) reason[0] = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, report, -1, file, 96)) file[0] = 0;
+    if (!GetCurrentDirectoryW(MAX_PATH, folder)) folder[0] = 0;
+    for (wchar_t* p = file; *p; p++) if (*p == L'/') *p = L'\\';
+    _snwprintf(text, 2048, L"The game stopped because of an error.\n\n%ls\n\nThe last save you made in the game is still there. "
+                           L"A report was written to:\n%ls\\%ls", reason, folder, file);
+    text[2047] = 0;
+    MessageBoxW(nullptr, text, L"Twilight Princess HD", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+}
+// The first thread that ends the game reports it; another one that fails meanwhile waits for the end.
+static bool first_to_die() {
+    static std::atomic<DWORD> first{0};
+    DWORD none = 0;
+    if (first.compare_exchange_strong(none, GetCurrentThreadId())) return true;
+    if (none != GetCurrentThreadId()) Sleep(INFINITE);
+    return false;  // the report itself failed
+}
+static void crash_path(char (&path)[96]) {
     std::error_code ec; std::filesystem::create_directories("captures",ec);
-    char path[96]; time_t t=time(nullptr); struct tm tmv; localtime_s(&tmv,&t);
+    time_t t=time(nullptr); struct tm tmv; localtime_s(&tmv,&t);
     strftime(path,sizeof path,"captures/crash-%Y%m%d-%H%M%S.log",&tmv);
+}
+// abort(): fatal() and errors nothing caught (on_terminate), such as a graphics driver that was reset. Without this the
+// window just disappeared, and nothing said why.
+static void on_abort(int) {
+    if (first_to_die()) {
+        char path[96]; crash_path(path);
+        const char* why = g_fatal_text[0] ? g_fatal_text : "The program stopped itself.";
+        // a stop by the game's own code (OSPanic) has written its report already
+        if (int fd=_open(path,_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY,_S_IREAD|_S_IWRITE); fd>=0) {
+            char line[640]; CONTEXT here;
+            win_crash_out(fd,line,crash_addr::fit(snprintf(line,sizeof line,"FATAL: %s\n",why),sizeof line));
+            if(Cpu* c=threads::current()) win_crash_out(fd,line,snprintf(line,sizeof line,"guest lr=%08X ctr=%08X\n",c->lr,c->ctr));
+            RtlCaptureContext(&here); crash_addr::host_backtrace(fd,win_crash_out,&here);
+            crashrec::crash_note(fd,win_crash_out);
+            win_crash_log_only(fd,"\n--- last log lines ---\n",24); log_ring_write(fd,win_crash_log_only); _close(fd);
+            fprintf(stderr,"[crash] wrote %s\n",path);
+        }
+        input::stop_rumble_now();
+        tell_player(why,path);
+    }
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(),3);
+}
+[[noreturn]] static void on_terminate() {
+    if (std::exception_ptr e = std::current_exception()) try { std::rethrow_exception(e); }
+        catch (const std::exception& x) { snprintf(g_fatal_text, sizeof g_fatal_text, "%s", x.what()); }
+        catch (...) { snprintf(g_fatal_text, sizeof g_fatal_text, "Unknown error"); }
+    fprintf(stderr, "FATAL: %s\n", g_fatal_text);
+    std::abort();
+}
+static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ex) {
+    // a C++ error that nothing catches: the C++ runtime goes on to on_terminate, which knows its text
+    if (ex->ExceptionRecord->ExceptionCode == 0x20474343) return EXCEPTION_CONTINUE_EXECUTION;
+    if (!first_to_die()) return EXCEPTION_EXECUTE_HANDLER;
+    auto code=ex->ExceptionRecord->ExceptionCode;
+    char path[96]; crash_path(path);
     int fd=_open(path,_O_WRONLY|_O_CREAT|_O_TRUNC|_O_BINARY,_S_IREAD|_S_IWRITE);
     char buf[256]; int n;
     // the module holding the faulting instruction (issue #41: a driver or an overlay's Vulkan layer)
-    char where[384], mpath[512]="", line[1024];
+    char where[384], mpath[512]="", line[1024], why[512];
     using crash_addr::fit;
     crash_addr::describe(where,sizeof where,(uintptr_t)ex->ExceptionRecord->ExceptionAddress,mpath,sizeof mpath);
     n=fit(snprintf(line,sizeof line,"CRASH: Windows exception %08lX at %p%s\n",code,ex->ExceptionRecord->ExceptionAddress,where),sizeof line); win_crash_out(fd,line,n);
+    snprintf(why,sizeof why,"Windows exception %08lX%s",code,where);
     if(mpath[0]){n=fit(snprintf(line,sizeof line,"  module: %s\n",mpath),sizeof line); win_crash_out(fd,line,n);}
     // access violations (and in-page errors): read / write / execute, and of which address
     const EXCEPTION_RECORD* er=ex->ExceptionRecord;
@@ -190,9 +254,15 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ex) {
     if(fd>=0){win_crash_log_only(fd,"\n--- last log lines ---\n",24); log_ring_write(fd,win_crash_log_only); _close(fd); fprintf(stderr,"[crash] wrote %s\n",path);}
     if(g_ppc_trace) { FILE* f=fopen("trace_dump.txt","w"); if(f){trace_dump(f,3000);fclose(f);} }
     input::stop_rumble_now();  // controllers keep their last motor level after the process (issue #35)
+    if(code!=EXCEPTION_STACK_OVERFLOW) tell_player(why,path);
     return EXCEPTION_EXECUTE_HANDLER;
 }
-static void install_crash_handler() { SetUnhandledExceptionFilter(crash_handler); crash_addr::prime(); }
+static void install_crash_handler() {
+    SetUnhandledExceptionFilter(crash_handler);
+    std::signal(SIGABRT, on_abort);
+    std::set_terminate(on_terminate);
+    crash_addr::prime();
+}
 #endif
 static void init_data_imports() {
     uint32_t alloc = 0, alloc_ex = 0, free_ = 0;
@@ -295,12 +365,21 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--renderer-smoke")) renderer_smoke = true;
 #endif
     }
+#ifdef _WIN32
+    g_only_a_check = warm_shaders;
+#ifdef WWHD_HAS_VULKAN
+    g_only_a_check |= renderer_smoke;
+#endif
+#endif
     install_crash_handler();
     // which build on which system: also in crash logs (their last log lines)
     LOG("[boot] Twilight Princess HD %s (%s), %s", build::version(), build::commit(), reporthdr::os_description().c_str());
     // test aid: WWHD_TEST_HOST_CRASH=1 crashes inside a system library (strlen of a bad pointer), so
     // the crash log's module names can be checked (CTest crash_log_module, runtime/tools/crash_log_test.cmake)
-    if (getenv("WWHD_TEST_HOST_CRASH")) {
+    // =2: an error nothing catches, on another thread; =3: fatal()
+    if (const char* kind = getenv("WWHD_TEST_HOST_CRASH")) {
+        if (!strcmp(kind, "2")) std::thread([] { throw std::runtime_error("WWHD_TEST_HOST_CRASH: uncaught"); }).join();
+        if (!strcmp(kind, "3")) fatal("WWHD_TEST_HOST_CRASH: %s", "fatal");
         LOG("[boot] WWHD_TEST_HOST_CRASH: crashing on purpose in the C library");
         size_t (*volatile len)(const char*) = strlen;
 #ifndef _WIN32

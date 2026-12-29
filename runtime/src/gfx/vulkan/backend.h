@@ -51,6 +51,7 @@ struct Screen {
  std::atomic<bool> visible{true},srgb{false},resize{false};
  int presentMode=-1,presentWanted=-1; // present mode of the swapchain, and the setting it was made for
  std::atomic<int> width{1280},height{720};
+ int surfacesLost=0; bool surfaceLost=false; // surfaces lost in a row; make a new one before the next presentation (not Android)
 };
 struct GpuScopeMetadata {
  uint32_t kind=0; // 0 render pass, 1 feedback copy.
@@ -155,7 +156,8 @@ void save_pipeline_cache();
 void flush_async();
 void reset_pipeline_lookup_cache();
 uint64_t draw_batch_submissions();
-void vk_check(VkResult result,const char* operation);
+struct VulkanError : std::runtime_error { VkResult result; VulkanError(VkResult r,const std::string& text) : std::runtime_error(text),result(r) {} };
+void vk_check(VkResult result,const char* operation); // throws VulkanError
 uint32_t memory_type(uint32_t bits,VkMemoryPropertyFlags properties);
 // preferred: extra property flags used when a memory type has them (else the required ones only)
 Buffer create_buffer(VkDeviceSize size,VkBufferUsageFlags usage,VkMemoryPropertyFlags properties,

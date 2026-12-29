@@ -144,6 +144,7 @@ inline void ret64(Cpu* c, uint64_t v) { c->r[3] = (uint32_t)(v >> 32); c->r[4] =
 extern bool g_trace_hle;
 void log_msg(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+extern char g_fatal_text[512];  // why the game stopped itself (fatal, an uncaught error), for the crash report
 #define LOG(...) log_msg(__VA_ARGS__)
 // writes the last ~200 log lines through out(fd, text, len) (used by crash logs; no locking)
 void log_ring_write(int fd, void (*out)(int, const char*, size_t));

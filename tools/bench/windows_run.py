@@ -97,7 +97,7 @@ def main():
                WWHD_SETTINGS=os.path.join(out, "settings.ini"), WWHD_STATE_DIR=os.path.join(out, "states"),
                WWHD_SHADER_CACHE=os.path.join(cache, "shaders.bin"), WWHD_VK_SHADER_CACHE=os.path.join(cache, "vkshaders"),
                WWHD_VK_PIPELINE_CACHE=os.path.join(cache, "vkpipelines.bin"),
-               WWHD_NO_HOST_INPUT="1", WWHD_PROFILE="1", WWHD_VK_CPU_ONLY_STATS="1", WWHD_LOG_SLOW_SWAP="40", WWHD_FRAME_LOG=os.path.join(out, "frames.csv"),
+               WWHD_NO_HOST_INPUT="1", WWHD_NO_CRASH_DIALOG="1", WWHD_PROFILE="1", WWHD_VK_CPU_ONLY_STATS="1", WWHD_LOG_SLOW_SWAP="40", WWHD_FRAME_LOG=os.path.join(out, "frames.csv"),
                WWHD_TEST_ORIGIN="1", WWHD_INTERP="0" if a.fps == 30 else "1", WWHD_INTERP_FPS=str(a.fps))
     env.update(read_route(a.route))
     if not a.audio:

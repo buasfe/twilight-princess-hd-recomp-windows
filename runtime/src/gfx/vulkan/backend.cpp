@@ -287,9 +287,10 @@ void save_pipeline_cache() try {
   LOG("[vulkan cache] save skipped after error: %s",error.what());
 }
 void vk_check(VkResult r, const char *op) {
+  if (r == VK_ERROR_DEVICE_LOST)
+    throw VulkanError(r, std::string("The graphics driver stopped responding or was restarted (") + op + ": device lost).");
   if (r != VK_SUCCESS)
-    throw std::runtime_error(std::string(op) + ": Vulkan result " +
-                             std::to_string(r));
+    throw VulkanError(r, std::string(op) + ": Vulkan result " + std::to_string(r));
 }
 uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags flags) {
   VkPhysicalDeviceMemoryProperties p;
@@ -1147,6 +1148,43 @@ static bool SDLCALL lifecycle_watch(void *, SDL_Event *event) {
   }
   return true;
 }
+#elif defined(WWHD_SDL_HOST)
+// The window's surface can be lost while the device lives on (the display driver or the desktop started again, a display
+// went away): a new surface and swapchain for the same window. Losing it again and again ends the game with an error.
+static void surface_lost(Screen &s, const char *op) {
+  if (++s.surfacesLost > 20)
+    vk_check(VK_ERROR_SURFACE_LOST_KHR, op);
+  s.surfaceLost = true;
+}
+static void recreate_surface(Screen &s) {
+  vk_check(vkDeviceWaitIdle(R.device), "surface recreation idle");
+  reset_present_screen(s);
+  if (s.swapchain)
+    vkDestroySwapchainKHR(R.device, s.swapchain, nullptr);
+  s.swapchain = VK_NULL_HANDLE;
+  if (s.surface)
+    vkDestroySurfaceKHR(R.instance, s.surface, nullptr);
+  s.surface = VK_NULL_HANDLE;
+  if (!SDL_Vulkan_CreateSurface(s.window, R.instance, nullptr, &s.surface)) {
+    s.surface = VK_NULL_HANDLE;
+    LOG("[vulkan] new surface: %s (retrying)", SDL_GetError());
+    return surface_lost(s, "surface recreation");
+  }
+  s.surfaceLost = false;
+  s.resize = true;
+  LOG("[vulkan] %s presentation surface recreated", &s == &R.tv ? "TV" : "GamePad");
+}
+// test aid: WWHD_TEST_SURFACE_LOST=<n> treats every nth TV presentation as a lost surface; WWHD_TEST_DEVICE_LOST=<n> the
+// nth as a lost device
+static VkResult test_present_result(const Screen &s, VkResult result) {
+  static const int surface = std::getenv("WWHD_TEST_SURFACE_LOST") ? std::atoi(std::getenv("WWHD_TEST_SURFACE_LOST")) : 0;
+  static const int device = std::getenv("WWHD_TEST_DEVICE_LOST") ? std::atoi(std::getenv("WWHD_TEST_DEVICE_LOST")) : 0;
+  static int presented = 0;
+  if ((!surface && !device) || &s != &R.tv)
+    return result;
+  presented++;
+  return surface && presented % surface == 0 ? VK_ERROR_SURFACE_LOST_KHR : presented == device ? VK_ERROR_DEVICE_LOST : result;
+}
 #endif
 // Asynchronous presentation (the default on every platform since 2026-10-07; WWHD_VK_ASYNC_PRESENT=0
 // restores the waiting path): the presentation submission goes into the four-slot ring like GX2Flush
@@ -1195,6 +1233,12 @@ static void present(Screen &s) {
     if (surfaceLost || !s.surface)
       return;
   }
+#elif defined(WWHD_SDL_HOST)
+  if (s.window && s.surfaceLost) {
+    recreate_surface(s);
+    if (s.surfaceLost)
+      return;
+  }
 #endif
   // Presentation changed (settings overlay): a new swapchain, as for a resize (also for a window that
   // is not shown right now, so the next frame it shows uses the new mode)
@@ -1232,6 +1276,16 @@ static void present(Screen &s) {
       return;
     }
   }
+#elif defined(WWHD_SDL_HOST)
+  if (s.resize || !s.swapchain) {
+    try {
+      make_swapchain(s);
+    } catch (const VulkanError &e) {
+      if (e.result != VK_ERROR_SURFACE_LOST_KHR)
+        throw;
+      return surface_lost(s, "swapchain");
+    }
+  }
 #else
   if (s.resize || !s.swapchain)
     make_swapchain(s);
@@ -1266,6 +1320,9 @@ static void present(Screen &s) {
     surfaceLost = true;
     return;
   }
+#elif defined(WWHD_SDL_HOST)
+  if (ar == VK_ERROR_SURFACE_LOST_KHR)
+    return surface_lost(s, "acquire scan image");
 #endif
   if (ar != VK_SUBOPTIMAL_KHR)
     vk_check(ar, "acquire scan image");
@@ -1358,6 +1415,16 @@ static void present(Screen &s) {
     surfaceLost = true;
   else
     vk_check(pr, "present scan buffer");
+#elif defined(WWHD_SDL_HOST)
+  pr = test_present_result(s, pr);
+  if (pr == VK_ERROR_SURFACE_LOST_KHR)
+    surface_lost(s, "present scan buffer");
+  else if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR)
+    s.resize = true;
+  else {
+    vk_check(pr, "present scan buffer");
+    s.surfacesLost = 0;
+  }
 #else
   if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR)
     s.resize = true;

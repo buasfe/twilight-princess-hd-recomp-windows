@@ -4,7 +4,7 @@
 # cmake -DWWHD=<wwhd executable> -DWORK=<empty work folder> -P crash_log_test.cmake
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env WWHD_TEST_HOST_CRASH=1 WWHD_NO_AUDIO=1 "${WWHD}"
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env WWHD_TEST_HOST_CRASH=1 WWHD_NO_AUDIO=1 WWHD_NO_CRASH_DIALOG=1 "${WWHD}"
                 WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 120)
 if(rc EQUAL 0)
   message(FATAL_ERROR "the executable did not crash:\n${out}\n${err}")
@@ -49,3 +49,23 @@ endif()
 # and the log ring
 expect("--- last log lines ---\n.*WWHD_TEST_HOST_CRASH" "the last log lines")
 message(STATUS "crash address in ${module}: ok")
+
+# errors nothing catches and fatal() leave a report with the reason too (Windows: main.cpp, on_abort)
+if(WIN32)
+  foreach(kind "2;uncaught" "3;fatal")
+    list(GET kind 0 number)
+    list(GET kind 1 text)
+    file(REMOVE_RECURSE "${WORK}/captures")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env WWHD_TEST_HOST_CRASH=${number} WWHD_NO_AUDIO=1 WWHD_NO_CRASH_DIALOG=1 "${WWHD}"
+                    WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 120)
+    file(GLOB logs "${WORK}/captures/crash-*.log")
+    list(LENGTH logs nlogs)
+    if(NOT rc EQUAL 3 OR NOT nlogs EQUAL 1)
+      message(FATAL_ERROR "${text}: exit ${rc}, ${nlogs} crash logs:\n${err}")
+    endif()
+    file(READ "${logs}" log)
+    expect("^FATAL: WWHD_TEST_HOST_CRASH: ${text}" "the reason (${text})")
+    expect("host backtrace:\n  #0 +[0-9A-F]+ in " "a backtrace (${text})")
+    expect("--- last log lines ---\n.*Twilight Princess HD" "the last log lines (${text})")
+  endforeach()
+endif()
