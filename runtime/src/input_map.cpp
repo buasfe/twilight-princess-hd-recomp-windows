@@ -441,7 +441,7 @@ std::string to_json(const Mapping& m) {
     }
     char opt[240];
     static const char* prompt_ids[] = {"auto", "original", "xbox", "playstation", "keyboard"};
-    snprintf(opt, sizeof opt, "  },\n  \"options\": {\n    \"stick_deadzone\": %.3g,\n    \"invert_camera_y\": %s,\n    \"button_prompts\": \"%s\"\n  }\n}\n",
+    snprintf(opt, sizeof opt, "  },\n  \"options\": {\n    \"format\": 2,\n    \"stick_deadzone\": %.3g,\n    \"invert_camera_y\": %s,\n    \"button_prompts\": \"%s\"\n  }\n}\n",
              m.deadzone, m.invert_camera_y ? "true" : "false", prompt_ids[std::clamp(int(m.prompts),0,4)]);
     return o + opt;
 }
@@ -486,7 +486,11 @@ bool from_json(const std::string& text, Mapping& out, std::string* error) {
         }
     }
     if (const Json* op = root.get("options"); op && op->type == Json::Obj) {
-        if (const Json* d = op->get("stick_deadzone"); d && d->type == Json::Num)
+        // Files before format 2 always wrote 0, the former default (no dead zone: a resting stick drifted the aim):
+        // that 0 means "the default". From format 2 on a 0 is a choice and kept.
+        const Json* format = op->get("format");
+        const bool legacy = !format || format->type != Json::Num || format->n < 2;
+        if (const Json* d = op->get("stick_deadzone"); d && d->type == Json::Num && !(legacy && d->n == 0))
             m.deadzone = std::clamp((float)d->n, 0.0f, 0.9f);
         if (const Json* i = op->get("invert_camera_y"); i && i->type == Json::Bool) m.invert_camera_y = i->b;
         if (const Json* p = op->get("button_prompts"); p && p->type == Json::Str) {
