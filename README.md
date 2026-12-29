@@ -12,6 +12,8 @@ This experimental Windows 11 x86-64 preview requires a compatible Vulkan driver,
 2. Choose an install folder and point Setup at your Wii U game files. An extracted folder with **code**, **content** and **meta** is the simplest input.
 3. Let Setup download and verify the compiler, then build the game locally. Open the same launcher again to play.
 
+**Updating from an earlier version:** save in the game first, extract the new ZIP into a new folder, open it and choose **Choose the earlier version's folder**. Setup reuses your game files, saves, settings and controls, so no keys or disc image are needed. If the game was installed inside the earlier release folder, they are copied and that folder stays as it is. If it was installed in a folder of its own, that installation is updated where it is after its saves and settings are copied to `save/backups`. Save states only work with the version that made them.
+
 To optionally use the GameCube cinematic, choose **Title-screen cinematic** when setup finishes or hold **Shift** while opening the launcher. Select your own USA GameCube ISO and a local copy of FFmpeg. The default is the normal Wii U title screen. [Cinematic setup](docs/title-attract-movie.md)
 
 The ZIP includes the builder, tools and runtime components. Your game files, locally compiled executable and cinematic stay on your PC. Hold **Shift** or pass **--setup** to repair an install, use a different folder or import a Wii U or Cemu save.

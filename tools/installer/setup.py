@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import filecmp
 import subprocess
 import sys
 import struct
@@ -540,6 +541,101 @@ def check_install_location(path, active_dir, attempted=None):
         if path != attempted and next(entries, None) is not None:
             raise SetupError("This folder already contains files. Choose or create an empty folder.")
     return path
+
+
+def find_previous(path, active_dir):
+    """An earlier portable installation: its data folder, the release folder it was set up from, or a folder with
+    either. Returns {data_dir, game_dir, version, inside}; inside: the data folder is part of a release folder, which
+    a player deletes after updating, so it has to be copied out rather than used where it is."""
+    path = os.path.realpath(path or "")
+    if not path or not os.path.isdir(path):
+        raise SetupError("Choose the folder of your earlier installation.")
+
+    def data_dirs(folder):
+        yield folder
+        yield os.path.join(folder, "data")
+        try:
+            with open(os.path.join(folder, "setup-location.json"), encoding="utf-8") as f:
+                yield os.path.normpath(os.path.join(folder, json.load(f)["data_dir"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    folders = [path]
+    if not any(os.path.isfile(os.path.join(d, "install.json")) for d in data_dirs(path)):
+        folders = [e.path for e in os.scandir(path) if e.is_dir()]
+    found = {os.path.normcase(os.path.realpath(d)): os.path.realpath(d) for f in folders for d in data_dirs(f)
+             if read_state(d) and not read_state(d).get("placeholder_code")}
+    found.pop(os.path.normcase(os.path.realpath(active_dir)), None)
+    if not found:
+        raise SetupError("No earlier installation was found there. Choose the folder you extracted the earlier release "
+                         "to, or the folder you installed the game in (it contains install.json).")
+    if len(found) > 1:
+        raise SetupError("Several installations were found there: %s. Choose the one you play." % ", ".join(sorted(found.values())))
+    data = next(iter(found.values()))
+    st = read_state(data)
+    game = st.get("game_dir") or os.path.join(data, "game")
+    if not valid_game_folder(game):
+        raise SetupError("The earlier installation in %s was found, but its game files are not in %s any more." % (data, game))
+    folder, inside = data, False
+    while not inside:  # any folder above it
+        inside = os.path.isfile(os.path.join(folder, "sdk", "manifest.json"))
+        if folder == os.path.dirname(folder):
+            break
+        folder = os.path.dirname(folder)
+    return {"data_dir": data, "game_dir": game, "version": st.get("version", ""), "inside": inside}
+
+
+def backup_saves(data_dir, version):
+    """Before a build replaces the game: a copy of the saves, settings and controls in save/backups. None: nothing to copy."""
+    what = [(os.path.join("save", "user"), None), (os.path.join("save", "common"), None),
+            (os.path.join("user", "settings.ini"), "settings.ini"), (os.path.join("user", "controls.json"), "controls.json")]
+    what = [(os.path.join(data_dir, src), name or os.path.basename(src)) for src, name in what]
+    what = [(src, name) for src, name in what if os.path.isfile(src) or (os.path.isdir(src) and os.listdir(src))]
+    if not what:
+        return None
+    base = os.path.join(data_dir, "save", "backups", "before-%s-%s" % (re.sub(r"[^\w.-]", "_", version or "setup"),
+                                                                       time.strftime("%Y%m%d-%H%M%S")))
+    dst, n = base, 1
+    while os.path.exists(dst):
+        n += 1
+        dst = "%s-%d" % (base, n)
+    tmp = dst + ".partial"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    for src, name in what:
+        (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, os.path.join(tmp, name))
+    os.replace(tmp, dst)
+    return dst
+
+
+def same_files(a, b):
+    """Both folders hold the same files with the same contents."""
+    def contents(top):
+        return {os.path.relpath(os.path.join(d, f), top): os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs}
+    x, y = contents(a), contents(b)
+    return x.keys() == y.keys() and all(filecmp.cmp(x[k], y[k], shallow=False) for k in x)
+
+
+def copy_personal(old, new):
+    """Saves, settings, controls and mods of an earlier installation into a new one that has none. The earlier one is
+    only read. Save states and shader caches stay behind: they work with the build that wrote them only."""
+    if os.path.isdir(os.path.join(new, "save", "user")) and os.listdir(os.path.join(new, "save", "user")):
+        if same_files(os.path.join(old, "save"), os.path.join(new, "save")):
+            return  # copied by a set-up that did not finish
+        raise SetupError("There are saves in %s already. They were left as they are." % os.path.join(new, "save"))
+    for part, leave in (("save", ()), ("user", ("states", "shadercache"))):
+        src, dst = os.path.join(old, part), os.path.join(new, part)
+        if not os.path.isdir(src):
+            continue
+        tmp = dst + ".partial"
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(src, tmp, ignore=lambda d, names, top=src, skip=leave: [n for n in names if d == top and n in skip])
+        if os.path.isdir(dst):  # an empty folder, or settings of a set-up that did not finish
+            kept = dst + ".earlier-" + time.strftime("%Y%m%d-%H%M%S")
+            os.replace(dst, kept)
+            if not os.listdir(kept):
+                os.rmdir(kept)
+        os.replace(tmp, dst)
 
 
 def free_space(path):
@@ -1323,8 +1419,11 @@ def remove_toolchain(data_dir):
 
 QUEST_LOGS = ["ZTP00.dat", "ZTP01.dat", "ZTP02.dat"]
 QUEST_LOG_BYTES = 3584
-# Cemu's default mlc01 on macOS is in its user data folder (ActiveSettings::GetDefaultMLCPath)
-CEMU_SAVE = os.path.expanduser("~/Library/Application Support/Cemu/mlc01/usr/save/00050000/1019e500")
+# Cemu's default mlc01 is in its user data folder (ActiveSettings::GetDefaultMLCPath); on Windows that is
+# %APPDATA%/Cemu, unless Cemu runs portably (its own folder) or another mlc path was chosen: then the player picks it
+CEMU_SAVE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~\\AppData\\Roaming"), "Cemu") if IS_WIN else \
+    os.path.expanduser("~/Library/Application Support/Cemu")
+CEMU_SAVE = os.path.join(CEMU_SAVE, "mlc01", "usr", "save", "00050000", "1019e500")
 
 
 def save_files(path):
@@ -1542,6 +1641,7 @@ STEP_TITLES = {
     "keys": "Checking the disc image and keys",
     "archive": "Checking the Cemu archive",
     "folder": "Checking the game folder",
+    "previous": "Copying your saves and settings",
     "compiler": "Getting the compiler",
     "extract": "Extracting the game files",
     "copy": "Copying the game files",
@@ -1555,13 +1655,14 @@ def plan_steps(kind):
     return {"image": ["keys", "compiler", "extract", "translate", "compile", "app"],
             "archive": ["archive", "compiler", "extract", "translate", "compile", "app"],
             "folder": ["folder", "compiler"] + ([] if PORTABLE else ["copy"]) + ["translate", "compile", "app"],
+            "previous": ["previous", "copy", "compiler", "translate", "compile", "app"],
             "installed": ["compiler", "translate", "compile", "app"],
             "gen": ["compiler", "compile", "app"]}[kind]
 
 
 def install(ctx, source, keys=None, info=None, ui=None, check_keys=None):
     """The whole build for one source: ("image", path) | ("archive", path) | ("folder", path) |
-    ("installed", game_dir) | ("gen", generated C). check_keys(image) -> (keys, info) is called for an image without keys.
+    ("previous", find_previous()) | ("installed", game_dir) | ("gen", generated C). check_keys(image) -> (keys, info) is called for an image without keys.
     Returns the new install state."""
     ui = ui or UI(False)
     args, manifest, data_dir = ctx.args, ctx.manifest, ctx.data_dir
@@ -1605,6 +1706,23 @@ def install(ctx, source, keys=None, info=None, ui=None, check_keys=None):
             check_title(tid)
         check_game_version(source[1])
         say("  OK: %s (USA, version %d)" % (source[1], SUPPORTED_VERSION))
+    elif kind == "previous":
+        begin("previous")
+        old = source[1]
+        tid = game_folder_title(old["game_dir"])
+        if tid:
+            check_title(tid)
+        check_game_version(old["game_dir"])
+        copy_personal(old["data_dir"], data_dir)
+        say("  Copied from %s, which stays as it is" % old["data_dir"])
+        begin("copy")
+        # game files kept elsewhere (an extracted folder used in place) are used there again
+        if os.path.normcase(os.path.realpath(old["game_dir"])).startswith(os.path.normcase(old["data_dir"]) + os.sep):
+            copy_game_folder(old["game_dir"], data_dir)
+            ctx.game_dir = os.path.join(data_dir, "game")
+        else:
+            ctx.game_dir = old["game_dir"]
+        say("  Game files are in %s" % ctx.game_dir)
     elif kind == "installed":
         if not valid_game_folder(ctx.game_dir):
             raise SetupError("no installed game files in %s; run setup with your disc image" % ctx.game_dir)
@@ -1612,6 +1730,9 @@ def install(ctx, source, keys=None, info=None, ui=None, check_keys=None):
         if tid:
             check_title(tid)
         check_game_version(ctx.game_dir)
+        kept = backup_saves(data_dir, ctx.state().get("version"))
+        if kept:
+            say("  Your saves and settings were copied to %s first" % kept)
 
     begin("compiler")
     tc = get_toolchain(manifest["toolchain"], data_dir, ui, placeholder=kind == "gen")
@@ -1717,6 +1838,9 @@ def main():
     ap.add_argument("--gen-dir", help="use this generated code instead of recompiling (build checks)")
     ap.add_argument("--data-dir", help="where the game is installed (default: %s)" % default_data_dir())
     ap.add_argument("--app-dir", help="macOS: where the app goes (default: ~/Applications)")
+    ap.add_argument("--from-install", metavar="FOLDER",
+                    help="update an earlier portable installation: the folder of the earlier release, or the one the game "
+                         "was installed in. Its saves, settings and game files are used")
     ap.add_argument("--repair", action="store_true", help="rebuild the game code from the installed game files")
     ap.add_argument("--jobs", type=int, help="parallel compiler processes")
     ap.add_argument("--yes", action="store_true", help="non-interactive (also WWHD_SETUP_NONINTERACTIVE=1)")
@@ -1759,7 +1883,16 @@ def main():
 
 
 def run(args, ui):
+    previous = None
+    if args.from_install:
+        if not PORTABLE:
+            raise SetupError("--from-install is for the portable release")
+        previous = find_previous(os.path.abspath(clean_path(args.from_install)), os.path.abspath(args.data_dir or default_data_dir()))
+        if not previous["inside"]:  # a folder of its own: updated where it is
+            args.data_dir = previous["data_dir"]
     ctx = Ctx(args)
+    if previous and previous["inside"] and ctx.installed():
+        raise SetupError("This release has an installation already, in %s." % ctx.data_dir)
     version, data_dir, game_dir = ctx.version, ctx.data_dir, ctx.game_dir
     say("Twilight Princess HD: Recompiled%s setup %s" % (" - Windows Edition" if IS_WIN else "", version))
     say("This release contains no game files. Setup builds the game from your own dump of the game.")
@@ -1779,6 +1912,8 @@ def run(args, ui):
         source = ("image", os.path.abspath(args.image))
     elif args.game_dir:
         source = ("folder", os.path.abspath(args.game_dir))
+    elif previous:
+        source = ("previous", previous) if previous["inside"] else ("installed", game_dir)
     elif args.repair:
         if not valid_game_folder(game_dir):
             raise SetupError("no installed game files to repair from; run setup with your disc image")
@@ -1840,6 +1975,8 @@ def run(args, ui):
                 source = ("folder", p)
 
     state = install(ctx, source, ui=ui, check_keys=lambda image: get_disc_keys(image, ui, args))
+    if previous and not previous["inside"] and IS_WIN:
+        remember_location(data_dir)
     if PORTABLE and ui.interactive and source[0] != "gen":
         if not args.shortcuts and ui.yesno("Add a shortcut to %s?" % {"darwin": "your Applications folder", "win32": "the Start menu"}
                                            .get(sys.platform, "your applications menu"), False):
@@ -1875,7 +2012,9 @@ def run(args, ui):
 #   check_keys   {image, disc_key_file?, common_key_file?, common_key_hex?}
 #                                        -> title_id, files, bytes  (keys stay in memory for install)
 #   location     {path}                  -> validates an empty destination on Windows portable builds
-#   install      {source: image|archive|folder|installed, path?, jobs?, data_dir?}  -> streams step/progress/log, then
+#   previous     {path}                  -> an earlier portable installation: data_dir, version, copy (true: install with
+#                                           source "previous"; false: it is the current one now, and a hello follows)
+#   install      {source: image|archive|folder|previous|installed, path?, jobs?, data_dir?}  -> streams step/progress/log, then
 #                                           reply {app, exe, data_dir}
 #   import_save  {path}                  -> message (what was copied, where the earlier save went)
 #   launch       {}                      -> starts the installed game
@@ -1918,7 +2057,7 @@ def gui_main(args):
     except SetupError as e:
         GUI.emit({"event": "fatal", "message": str(e)})
         return 1
-    session = {"keys": None, "info": None, "image": None}
+    session = {"keys": None, "info": None, "image": None, "previous": None, "adopted": False}
     selected_location = ""
     attempted_location = ""
 
@@ -2021,6 +2160,28 @@ def gui_main(args):
         except (SetupError, OSError) as e:
             fail(req, "location", str(e))
 
+    def previous(req):
+        nonlocal ctx
+        session["previous"] = None
+        if not PORTABLE or args.data_dir:
+            return fail(req, "previous", "Setup location is fixed for this launcher session.")
+        if ctx.installed():
+            return fail(req, "previous", "This release has an installation already, in %s." % ctx.data_dir)
+        try:
+            found = find_previous(req.get("path"), ctx.data_dir)
+            if found["inside"]:
+                session["previous"] = found
+            else:  # updated where it is; this release remembers it once that worked
+                new_args = copy.copy(ctx.args)
+                new_args.data_dir = found["data_dir"]
+                ctx = Ctx(new_args)
+                session["adopted"] = True
+        except (SetupError, OSError) as e:
+            return fail(req, "previous", str(e))
+        reply(req, data_dir=found["data_dir"], version=found["version"], copy=found["inside"])
+        if not found["inside"]:
+            hello()
+
     def do_install(req):
         nonlocal ctx, attempted_location
         kind = req.get("source")
@@ -2034,6 +2195,10 @@ def gui_main(args):
             source = ("archive", req.get("path") or "")
         elif kind == "folder":
             source = ("folder", req.get("path") or "")
+        elif kind == "previous":
+            if not session["previous"]:
+                return fail(req, "previous", "Choose the earlier installation first.")
+            source = ("previous", session["previous"])
         elif kind == "installed":
             source = ("installed", ctx.game_dir)
         else:
@@ -2057,6 +2222,8 @@ def gui_main(args):
             if target_ctx is not ctx:
                 remember_location(target_ctx.data_dir)
                 ctx = target_ctx
+            elif session["adopted"] and IS_WIN:
+                remember_location(ctx.data_dir)
         except (SetupError, OSError) as e:
             LOG.write("setup stopped: %s" % e)
             if target_ctx is not ctx:
@@ -2111,7 +2278,7 @@ def gui_main(args):
         launch(st, ctx.data_dir)
         reply(req)
 
-    handlers = {"probe": probe, "location": location, "check_keys": check, "install": do_install, "import_save": do_import_save,
+    handlers = {"probe": probe, "location": location, "previous": previous, "check_keys": check, "install": do_install, "import_save": do_import_save,
                 "remove_toolchain": do_remove_toolchain, "shortcut": do_shortcut, "launch": do_launch,
                 "hello": lambda req: hello()}
     if IS_WIN:

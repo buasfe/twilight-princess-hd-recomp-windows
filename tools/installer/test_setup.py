@@ -162,6 +162,130 @@ class InstallLocation(unittest.TestCase):
                     log.f.close()
 
 
+class PreviousInstallation(unittest.TestCase):
+    """Updating with a newly extracted release: the earlier installation's saves are found, copied and never changed."""
+
+    def make(self, root, release=True, version="v0.1.0-windows-setup.1"):
+        data = root / "old release" / "data" if release else root / "Games" / "Zelda"
+        for d in ("bin", "save/user", "save/common", "user/states", "user/shadercache", "game/code", "game/content", "game/meta"):
+            (data / d).mkdir(parents=True)
+        if release:
+            (root / "old release" / "sdk").mkdir()
+            (root / "old release" / "sdk" / "manifest.json").write_text("{}")
+        (data / "save/user/ZTP00.dat").write_bytes(b"\x5a" * 3584)
+        (data / "save/user/COMMON.dat").write_bytes(b"\x11" * 512)
+        (data / "user/settings.ini").write_text("resScale=2\n")
+        (data / "user/controls.json").write_text("{}")
+        (data / "user/states/slot1.bin").write_bytes(b"state")
+        (data / "game/code/Zelda.rpx").write_bytes(b"synthetic")
+        (data / "game/content/a.bin").write_bytes(b"a")
+        (data / "game/meta/meta.xml").write_text('<menu><title_id type="hexBinary" length="8">000500001019E500</title_id></menu>')
+        (data / "bin/test.exe").write_bytes(b"old build")
+        (data / "install.json").write_text(json.dumps({"version": version, "exe": "bin/test.exe", "game_dir": "game"}))
+        return data
+
+    @staticmethod
+    def contents(top):
+        return {str(p.relative_to(top)): p.read_bytes() for p in Path(top).rglob("*") if p.is_file()}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(os.path.realpath(self.tmp.name))
+        patch = mock.patch.object(setup, "PORTABLE", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_found_from_either_folder(self):
+        data = self.make(self.root)
+        for chosen in (data, data.parent, self.root):
+            found = setup.find_previous(str(chosen), str(self.root / "new" / "data"))
+            self.assertEqual(os.path.normcase(found["data_dir"]), os.path.normcase(str(data)))
+            self.assertTrue(found["inside"])
+            self.assertEqual(found["version"], "v0.1.0-windows-setup.1")
+
+    def test_found_through_the_release_that_remembers_it(self):
+        data = self.make(self.root, release=False)
+        release = self.root / "old release"
+        release.mkdir()
+        (release / "setup-location.json").write_text(json.dumps({"data_dir": str(data)}))
+        found = setup.find_previous(str(release), str(self.root / "new" / "data"))
+        self.assertEqual(os.path.normcase(found["data_dir"]), os.path.normcase(str(data)))
+        self.assertFalse(found["inside"])
+
+    def test_refuses_what_is_not_one(self):
+        with self.assertRaisesRegex(setup.SetupError, "No earlier installation"):
+            setup.find_previous(str(self.root), str(self.root / "new"))
+        data = self.make(self.root)
+        with self.assertRaisesRegex(setup.SetupError, "No earlier installation"):
+            setup.find_previous(str(data), str(data))  # this release's own
+        self.make(self.root, release=False)
+        os.remove(data / "game/code/Zelda.rpx")
+        with self.assertRaisesRegex(setup.SetupError, "game files are not in"):
+            setup.find_previous(str(data), str(self.root / "new"))
+
+    def test_copy_leaves_the_earlier_one_alone(self):
+        data, new = self.make(self.root), self.root / "new" / "data"
+        (new / "user").mkdir(parents=True)
+        before = self.contents(data)
+        setup.copy_personal(str(data), str(new))
+        self.assertEqual(self.contents(data), before)
+        self.assertEqual(self.contents(new / "save"), self.contents(data / "save"))
+        self.assertEqual(sorted(self.contents(new / "user")), ["controls.json", "settings.ini"])  # no states, no caches
+        setup.copy_personal(str(data), str(new))  # a second attempt after a build that failed
+        (new / "save/user/ZTP00.dat").write_bytes(b"\x77" * 3584)  # played since
+        with self.assertRaisesRegex(setup.SetupError, "left as they are"):
+            setup.copy_personal(str(data), str(new))
+        self.assertEqual((new / "save/user/ZTP00.dat").read_bytes(), b"\x77" * 3584)
+
+    def test_backup_before_an_update(self):
+        data = self.make(self.root)
+        one, two = Path(setup.backup_saves(str(data), "v0.1.0")), Path(setup.backup_saves(str(data), "v0.1.0"))
+        self.assertNotEqual(one, two)
+        for kept in (one, two):
+            self.assertEqual(self.contents(kept / "user"), self.contents(data / "save/user"))
+            self.assertEqual((kept / "settings.ini").read_text(), "resScale=2\n")
+            self.assertTrue((kept / "controls.json").is_file())
+        self.assertIsNone(setup.backup_saves(str(self.root / "nothing"), "v1"))
+
+    def test_protocol_copies_or_adopts(self):
+        manifest = {"version": "v1.0.0", "platform": "windows-x86_64", "exe": "test.exe", "toolchain": "test"}
+        for release in (True, False):
+            with self.subTest(inside_release=release):
+                root = self.root / str(release)
+                data, pkg = self.make(root, release), root / "new release"
+                pkg.mkdir()
+                log, seen = setup.Log(), []
+
+                def fake_install(ctx, source, *_):
+                    seen.append((os.path.normcase(ctx.data_dir), source[0], Path(setup.location_file()).exists()))
+                    return {"exe": ctx.exe}
+
+                requests = [{"cmd": "previous", "path": str(data)}, {"cmd": "install", "source": "previous" if release else "installed"}]
+                stdout = io.StringIO()
+                try:
+                    with mock.patch.multiple(setup, LOG=log, PKG=str(pkg), IS_WIN=True, GUI=None), \
+                            mock.patch.object(setup, "load_manifest", return_value=manifest), \
+                            mock.patch.object(setup, "cemu_save", return_value=""), \
+                            mock.patch("sys.stdin", io.StringIO("".join(json.dumps(r) + "\n" for r in requests))), \
+                            mock.patch("sys.stdout", stdout), mock.patch.object(setup, "install", side_effect=fake_install):
+                        setup.gui_main(Namespace(data_dir=None, app_dir=None))
+                        remembered = os.path.normcase(setup.default_data_dir())
+                finally:
+                    if log.f:
+                        log.f.close()
+                events = [json.loads(line) for line in stdout.getvalue().splitlines()]
+                replies = [e for e in events if e["event"] == "reply"]
+                self.assertEqual([r["ok"] for r in replies], [True, True], replies)
+                self.assertEqual(replies[0]["copy"], release)
+                target = os.path.normcase(str(pkg / "data" if release else data))
+                self.assertEqual(seen, [(target, "previous" if release else "installed", False)])
+                self.assertEqual(remembered, target)  # only once the build worked
+                if not release:
+                    hello = [e for e in events if e["event"] == "hello"][-1]
+                    self.assertEqual(hello["installed"]["version"], "v0.1.0-windows-setup.1")
+
+
 class Titles(unittest.TestCase):
     def test_usa_ok(self):
         setup.check_title("000500001019e500")
@@ -492,7 +616,9 @@ class SaveImport(unittest.TestCase):
                 self.assertEqual(setup.cemu_save(), setup.CEMU_SAVE)
         finally:
             setup.CEMU_SAVE = saved
-        self.assertTrue(saved.endswith("/Library/Application Support/Cemu/mlc01/usr/save/00050000/1019e500"))
+        folder = "AppData/Roaming/Cemu" if setup.IS_WIN and not os.environ.get("APPDATA") else \
+            os.environ["APPDATA"].replace(os.sep, "/") + "/Cemu" if setup.IS_WIN else "/Library/Application Support/Cemu"
+        self.assertTrue(saved.replace(os.sep, "/").endswith(folder + "/mlc01/usr/save/00050000/1019e500"), saved)
 
 
 class NonInteractive(unittest.TestCase):

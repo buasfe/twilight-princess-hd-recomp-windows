@@ -370,7 +370,7 @@ static bool shift_held() {
 // ---------------------------------------------------------------------------------------------
 // state
 
-enum class Screen { Starting, NeedCLT, Menu, Welcome, Location, Source, Keys, Installing, Error, Save, Cinematic, Done, Fatal };
+enum class Screen { Starting, NeedCLT, Menu, Welcome, Update, Location, Source, Keys, Installing, Error, Save, Cinematic, Done, Fatal };
 
 static const char* screen_name(Screen s) {
     switch (s) {
@@ -379,6 +379,7 @@ static const char* screen_name(Screen s) {
     case Screen::Menu: return "menu";
     case Screen::Welcome: return "welcome";
     case Screen::Location: return "location";
+    case Screen::Update: return "update";
     case Screen::Source: return "source";
     case Screen::Keys: return "keys";
     case Screen::Installing: return "installing";
@@ -434,6 +435,7 @@ struct App {
     std::string install_source, install_dir, location_msg;
     double location_free = 0;
     bool location_ok = true;
+    std::string previous_dir, previous_version, previous_msg;  // an earlier installation to copy from (setup.py: previous)
     std::string error_msg, error_back;  // error_back: screen name for Retry
     std::string result_app;
 
@@ -938,7 +940,11 @@ static void apply_dialog(const std::string& target, const std::string& path) {
         A.cinematic_message.clear();
     }
 #endif
-    else if (target == "location") {
+    else if (target == "previous") {
+        A.previous_dir.clear();
+        A.previous_msg = "Checking this folder...";
+        request("previous", "\"path\":" + jstr(path));
+    } else if (target == "location") {
         A.location_ok = false;
         A.location_msg = "Checking this folder...";
         request("location", "\"path\":" + jstr(path));
@@ -950,7 +956,7 @@ static void start_install(const std::string& source) {
     A.steps.clear();
     A.current = -1;
     std::string f = "\"source\":" + jstr(source);
-    if (source != "installed") {
+    if (source != "installed" && source != "previous") {
         f += ",\"path\":" + jstr(A.source_path);
         if (!A.install_dir.empty()) f += ",\"data_dir\":" + jstr(A.install_dir);
     }
@@ -1010,6 +1016,11 @@ static void handle_reply(const J& ev) {
         } else {
             A.location_msg = ev.str("message");
         }
+    } else if (cmd == "previous") {
+        // an installation in a folder of its own becomes the current one: a hello follows and shows the menu
+        A.previous_msg = ok ? "" : ev.str("message");
+        A.previous_dir = ok && ev.boolean("copy") ? ev.str("data_dir") : "";
+        A.previous_version = ev.str("version");
     } else if (cmd == "check_keys") {
         if (ok) {
             A.keys_msg.clear();
@@ -1035,7 +1046,7 @@ static void handle_reply(const J& ev) {
         } else {
             if (A.current >= 0 && A.current < (int)A.steps.size()) A.steps[A.current].state = 3;
             A.error_msg = ev.str("message");
-            A.error_back = A.install_source == "installed" ? "menu" : "source";
+            A.error_back = A.install_source == "installed" ? "menu" : A.install_source == "previous" ? "update" : "source";
             go(Screen::Error);
         }
     } else if (cmd == "remove_toolchain" || cmd == "shortcut") {
@@ -1274,9 +1285,36 @@ static void screen_welcome() {
 #ifdef _WIN32
     muted("By continuing, you agree to the Microsoft Distributable Code restrictions in tools/python/LICENSE.txt.");
 #endif
+    if (can_choose_location()) {  // a newly extracted release: the player may have an earlier one
+        int b = footer({"Quit", "Update an earlier version...", "Continue"}, 2);
+        if (b == 0) A.exit_code = 0;
+        if (b == 1) go(Screen::Update);
+        if (b == 2) select_location();
+        return;
+    }
     int b = footer({"Quit", "Continue"}, 1);
     if (b == 0) A.exit_code = 0;
     if (b == 1) select_location();
+}
+
+// Another version's installation: its data is copied into this release, or, when it is in a folder of its own, it
+// becomes the current one (setup.py says hello again, which shows the menu with "Update to this release").
+static void screen_update() {
+    page_header("Update an earlier version", "Your saves, settings, controls and game files are used again. No keys or disc image are needed.");
+    ImGui::BeginChild("previous", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    const bool found = !A.previous_dir.empty();
+    heading(found ? ("Found " + A.previous_version).c_str() : "Where is it?", 23);
+    if (found) ImGui::TextWrapped("%s", A.previous_dir.c_str());
+    else ImGui::TextWrapped("Choose the folder you extracted the earlier release to, or the folder the game was installed in.");
+    if (button("Choose folder...", ImVec2(0, 0), !found, !busy())) choose_folder("previous");
+    if (!A.previous_msg.empty()) colored(busy() ? ACCENT : BAD, A.previous_msg);
+    ImGui::EndChild();
+    ImGui::Spacing();
+    if (found) ImGui::TextWrapped("Everything is copied into this release. The earlier version stays as it is until you delete it.");
+    ImGui::TextWrapped("Save in the game before you update: save states only work with the version that made them.");
+    int b = footer({"Back", "Update"}, 1, !found || busy() ? 2 : 0);
+    if (b == 0) go(Screen::Welcome);
+    if (b == 1) start_install("previous");
 }
 
 static void screen_location() {
@@ -1314,7 +1352,9 @@ static void screen_menu() {
     float w = std::min(ui(520), ImGui::GetContentRegionAvail().x);
     if (update) {
         if (button("Update to this release", ImVec2(w, 0), true)) start_install("installed");
-        muted("Rebuilds the game with this release. Your game files and saves are kept; no keys needed.");
+        muted("Rebuilds the game with this release. Your game files and saves are kept, and the saves and settings are "
+              "copied to save/backups first. Save states made with " + A.installed_version + " cannot be loaded afterwards: "
+              "use the game's own save before updating.");
     }
     if (button("Play", ImVec2(w, 0), !update)) A.after = "play";
     if (button("Repair", ImVec2(w, 0))) start_install("installed");
@@ -1497,6 +1537,7 @@ static void screen_error() {
     if (b == 2) {
         A.keys_msg.clear();
         if (A.error_back == "menu") go(Screen::Menu);
+        else if (A.error_back == "update") go(Screen::Update);
         else {
             if (!A.source_path.empty()) set_source(A.source_path);
             go(Screen::Source);
@@ -1959,7 +2000,7 @@ static void automation_frame() {
             const std::string v = kv.second.t == J::Str ? kv.second.s : "";
             if (k == "source") set_source(v);
             else if (k == "cinematic_iso" || k == "cinematic_ffmpeg") apply_dialog(k, v);
-            else if (k == "location") apply_dialog(k, v);
+            else if (k == "location" || k == "previous") apply_dialog(k, v);
             else if (k == "disc_key_file") set_disc_key_file(v);
             else if (k == "common_key_file") set_common_key_file(v);
             else if (k == "common_mode") set_common_mode(v == "paste" ? 1 : 0);
@@ -1970,6 +2011,12 @@ static void automation_frame() {
     if (A.stable_frames == 0 && st.num("width") > 0 && st.num("height") > 0)
         SDL_SetWindowSize(g_window, (int)st.num("width"), (int)st.num("height"));
     A.stable_frames++;  // frames on this screen (the "set" above runs once, at 0)
+    if (st.boolean("leaves")) {  // the "set" itself leads to another screen
+        A.script_pos++;
+        A.stable_frames = 0;
+        A.step_started = now;
+        return;
+    }
     if (st.boolean("idle") && busy()) return;
     if (!st.str("when_step").empty()) {
         int i = step_index(st.str("when_step"));
@@ -2179,6 +2226,7 @@ int main(int argc, char** argv) {
         case Screen::NeedCLT: screen_clt(); break;
         case Screen::Menu: screen_menu(); break;
         case Screen::Welcome: screen_welcome(); break;
+        case Screen::Update: screen_update(); break;
         case Screen::Location: screen_location(); break;
         case Screen::Source: screen_source(); break;
         case Screen::Keys: screen_keys(); break;
