@@ -15,7 +15,8 @@
 //
 // Restoring into a running process requires each thread to be parked at the same place it was
 // saved at (same stack pointer, return address and guest back chain => same host call stack); the
-// main thread always is. Worker threads normally idle at the same wait. If not, the load is retried
+// main thread always is. Worker threads normally idle at the same wait (a sleeping one may have its
+// stack elsewhere: moved_chain in threads.cpp). If not, the load is retried
 // on the following frames and finally refused with a message; nothing is changed then.
 //
 // Slot file: header (uncompressed) + LZ4 blocks of the payload: tagged sections from each module
@@ -477,7 +478,7 @@ bool check_dispatch(Reader r, std::string& why) {
 std::string area_label(const char* stage) { return stage; }
 
 // true when done (saved or failed for good); false to retry on the next frame
-bool do_save(int slot) {
+bool save_now(int slot) {
     std::string busy, why;
     auto t0 = std::chrono::steady_clock::now();
     if (!threads::quiesce(250, busy, 1, 30)) {
@@ -545,7 +546,12 @@ bool do_save(int slot) {
         bool ok;
         {
             std::lock_guard<std::mutex> io(g_io);
-            ok = write_slot(slot, h, payload->b);
+            try {
+                ok = write_slot(slot, h, payload->b);
+            } catch (const std::bad_alloc&) {
+                LOG("[savestate] slot %d: not enough free memory", slot);
+                ok = false;
+            }
         }
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
         struct stat st{};
@@ -559,6 +565,17 @@ bool do_save(int slot) {
         g_message_time = std::chrono::steady_clock::now();
     }).detach();
     return true;
+}
+
+bool do_save(int slot) {
+    try {
+        return save_now(slot);
+    } catch (const std::bad_alloc&) {  // copying the game's memory: nothing of the game has changed yet
+        threads::thaw();
+        if (!is_auto(slot)) message("Slot %d: not saved (not enough free memory)", slot);
+        report_done(slot, false, "not enough free memory");
+        return true;
+    }
 }
 
 bool do_load(const std::shared_ptr<Snapshot>& s) {
@@ -704,7 +721,12 @@ void request_load(int slot) {
         std::shared_ptr<Snapshot> s;
         {
             std::lock_guard<std::mutex> io(g_io);
-            s = read_slot(slot, why);
+            try {
+                s = read_slot(slot, why);
+            } catch (const std::bad_alloc&) {  // a state is a few hundred MB; the game keeps running without it
+                s = nullptr;
+                why = "not enough free memory";
+            }
         }
         if (!s) {
             message("%s: %s", slot_label(slot).c_str(), why.c_str());

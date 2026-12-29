@@ -608,9 +608,10 @@ static void start_host_thread(HostThread* ht) {
 #endif
 }
 
+static uint32_t first_sp(uint32_t stack_top) { return (stack_top - 0x20) & ~0xFu; }
 static void init_cpu(Cpu& c, uint32_t stack_top) {
     memset(&c, 0, sizeof(c));
-    c.r[1] = (stack_top - 0x20) & ~0xFu;
+    c.r[1] = first_sp(stack_top);
     c.r[2] = g_sda2_base;
     c.r[13] = g_sda_base;
     // coreinit defaults for new threads: GQR2-5 quantize as u8, u16, s8, s16; FPSCR.NI set
@@ -1080,7 +1081,7 @@ HLE(coreinit, OSSendMessage) {
 }
 HLE(coreinit, OSReceiveMessage) {
     HQueue* q = g_queues.get(arg(c, 0));
-    uint32_t m = arg(c, 1), flags = arg(c, 2);
+    const uint32_t flags = arg(c, 2);
     std::array<uint32_t, 4> msg;
     if (g_trace_msg) LOG("[msg] recv q=%08X flags=%X lr=%08X thread=%08X", arg(c, 0), flags, c->lr, threads::current_thread());
     {
@@ -1093,6 +1094,7 @@ HLE(coreinit, OSReceiveMessage) {
         q->msgs.pop_front();
     }
     q->cv.notify_all();
+    const uint32_t m = arg(c, 1);  // read after the wait: a save state may have moved this thread's stack (moved_chain)
     for (int i = 0; i < 4; i++) st32(m + 4 * i, msg[i]);
     ret(c, 1);
 }
@@ -1457,6 +1459,30 @@ bool same_chain(const Cpu& cur, const Cpu& saved) {
     return true;
 }
 
+// The same call chain on a stack that is somewhere else: same return addresses and frame sizes down to the end of the
+// stack. The game allocates the stacks of its "Dsp Thread" and "AmiiboInterfaceThread" from heaps that other threads
+// fill while it starts, so they are at other addresses after another start. Recompiled functions keep every guest
+// register in the Cpu, which the state restores; only waits that keep no guest stack address in host variables are
+// allowed here: OSSleepTicks and OSReceiveMessage.
+bool moved_chain(const HostThread* t, const ThreadRec& s) {
+    if (t->wst.load() != kParked || (t->wait_kind != W_SLEEP && t->wait_kind != W_MSG_RECV)) return false;
+    if (t->entry != s.entry || t->cpu.lr != s.cpu.lr) return false;
+    // where both stacks began (init_cpu); what is above was in the heap before and differs
+    const uint32_t end_a = first_sp(ld32(t->guest + osthread::kStackBase));
+    const uint32_t end_b = first_sp(ss::snap_ld32(s.guest + osthread::kStackBase));
+    uint32_t a = t->cpu.r[1], b = s.cpu.r[1];
+    for (int i = 0; i < 512; i++) {
+        if (a == end_a || b == end_b) return a == end_a && b == end_b;
+        const uint32_t na = ld32(a), nb = ss::snap_ld32(b);
+        if (na <= a || nb <= b || na - a != nb - b || na - a > 0x100000) return false;
+        // (the thread's first function has no caller, and does not always store that)
+        if (na != end_a && ld32(na + 4) != ss::snap_ld32(nb + 4)) return false;
+        a = na;
+        b = nb;
+    }
+    return false;
+}
+
 uint32_t owner_guest(const void* o, bool& ok) {
     if (!o) return 0;
     for (auto& [g, t] : g_threads)
@@ -1624,7 +1650,7 @@ bool threads_ss_check(ss::Reader r, std::string& why) {
             why = buf;
             return false;
         }
-        if (!same_chain(t->cpu, s.cpu)) {
+        if (!same_chain(t->cpu, s.cpu) && !moved_chain(t, s)) {
             snprintf(buf, sizeof buf, "thread %s is at a different place (lr %08X sp %08X, saved lr %08X sp %08X)",
                      threads::thread_name(t).c_str(), t->cpu.lr, t->cpu.r[1], s.cpu.lr, s.cpu.r[1]);
             why = buf;
