@@ -24,6 +24,7 @@
 
 #include "recomp_table.h"
 #include "runtime.h"
+#include "session_log.h"
 
 bool g_trace_hle = false;
 namespace config {
@@ -48,6 +49,7 @@ void log_msg(const char* fmt, ...) {
     vsnprintf(line, kLogLine, fmt, ap2);
     va_end(ap2);
     g_log_next++;
+    session_log::line(line);
 #ifdef __ANDROID__
     __android_log_vprint(ANDROID_LOG_INFO, "wwhd", fmt, ap);  // adb logcat -s wwhd
     va_end(ap);
@@ -77,6 +79,7 @@ void fatal(const char* fmt, ...) {
         va_start(ap, fmt);
         vsnprintf(g_fatal_text, sizeof g_fatal_text, fmt, ap);
         va_end(ap);
+        session_log::line(g_fatal_text);
         va_start(ap, fmt);
 #ifdef __ANDROID__
         __android_log_vprint(ANDROID_LOG_FATAL, "wwhd", fmt, ap);

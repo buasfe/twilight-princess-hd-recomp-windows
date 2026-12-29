@@ -115,7 +115,8 @@ void service(Cpu* c) {
 //   edges (fills made to cover any screen). A full-screen menu (a top layer from an edge past the middle) has the presenter
 //   paint the TV picture black beside it (full_menu). Pane queries stay in layout space so separate
 //   cursor and content screens receive the same centering. Map clipping and markers drawn directly
-//   through the 2D port use the centered screen position instead.
+//   through the 2D port use the centered screen position instead. A screen whose root is 'n_43' itself (the
+//   third-person crosshair) is never stretched and is left as it is.
 // The GamePad's screens are left alone.
 namespace {
 constexpr uint32_t kN43 = 0x6E5F3433;  // 'n_43': HD undoes the stretch for this pane
@@ -192,6 +193,10 @@ void draw_wide(Cpu* c, uint32_t pane, uint32_t ctx, uint32_t parent, Saved& save
     };
     int full = 0;
     if (g_screen == kMenu) {
+        // a screen whose root is 'n_43' has no stretch to take back: the third-person crosshair (lock_n)
+        uint32_t root = parent;
+        while (const uint32_t p = parent_of(root)) root = p;
+        if (ld32(root + 20) == kN43) return f_02B34334_orig(c);
         if (g_dialogue_glow && ld64(pane + 8) == 0x6D6F79613030ULL) {  // moya00
             // The per-character X already contains the text renderer's
             // aspect adjustment. Cancel the second centering for the anchor

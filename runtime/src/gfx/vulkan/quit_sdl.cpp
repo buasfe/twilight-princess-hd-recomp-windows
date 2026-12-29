@@ -14,6 +14,7 @@
 #include "quit_prompt.h"
 #include "runtime.h"
 #include "savestate.h"
+#include "session_log.h"
 #include <SDL3/SDL.h>
 #include <cstdlib>
 #include <string>
@@ -33,6 +34,7 @@ bool g_test_answered = false;
 [[noreturn]] void quit_now() {
   input::stop_rumble_now();  // controllers keep their last motor level after the process (issue #35)
   gx2::checkpoint_vulkan_caches();
+  session_log::close("the player quit");
   std::_Exit(0);
 }
 

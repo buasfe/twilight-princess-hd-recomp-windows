@@ -27,6 +27,7 @@
 #include "runtime.h"
 #include "shaders.h"
 #include "settings.h"
+#include "session_log.h"
 #include "sparse_hash_memo.h"
 #include "write_watch.h"
 #include <algorithm>
@@ -1404,7 +1405,7 @@ static void present(Screen &s) {
   VkResult pr = timed_call(timing.present, [&] {
     return vkQueuePresentKHR(R.queue, &pi);
   }, rprof::kWaitPresent);
-  if (&s == &R.tv) log_frame_time();
+  if (&s == &R.tv) log_frame_time(), session_log::frame();
 #ifdef __ANDROID__
   // SUBOPTIMAL here only says the compositor rotates the picture (identity pre-transform, see
   // make_swapchain); size changes come as window events. Rebuilding would happen every frame.

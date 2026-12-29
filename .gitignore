@@ -27,6 +27,7 @@ failed_shader_*.metal
 shaders/
 draw_*.png
 captures/
+/logs/
 # never commit game data, keys or anything derived from the game
 *.key
 *.wud

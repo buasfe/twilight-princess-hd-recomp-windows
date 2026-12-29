@@ -36,6 +36,7 @@
 #include "input.h"
 #include "mods/packages.h"
 #include "runtime.h"
+#include "session_log.h"
 #ifdef __ANDROID__
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>  // main() becomes SDL_main, called by SDLActivity
@@ -208,6 +209,7 @@ static void on_abort(int) {
             fprintf(stderr,"[crash] wrote %s\n",path);
         }
         input::stop_rumble_now();
+        session_log::line(why); session_log::line(path);
         tell_player(why,path);
     }
     fflush(stderr);
@@ -254,6 +256,7 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ex) {
     if(fd>=0){win_crash_log_only(fd,"\n--- last log lines ---\n",24); log_ring_write(fd,win_crash_log_only); _close(fd); fprintf(stderr,"[crash] wrote %s\n",path);}
     if(g_ppc_trace) { FILE* f=fopen("trace_dump.txt","w"); if(f){trace_dump(f,3000);fclose(f);} }
     input::stop_rumble_now();  // controllers keep their last motor level after the process (issue #35)
+    session_log::line(why); session_log::line(path);  // no lock: the thread that failed may hold it
     if(code!=EXCEPTION_STACK_OVERFLOW) tell_player(why,path);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -372,6 +375,9 @@ int main(int argc, char** argv) {
 #endif
 #endif
     install_crash_handler();
+#ifdef _WIN32
+    if (!g_only_a_check) session_log::open();
+#endif
     // which build on which system: also in crash logs (their last log lines)
     LOG("[boot] Twilight Princess HD %s (%s), %s", build::version(), build::commit(), reporthdr::os_description().c_str());
     // test aid: WWHD_TEST_HOST_CRASH=1 crashes inside a system library (strlen of a bad pointer), so
