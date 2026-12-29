@@ -1,0 +1,19 @@
+// Where the HUD's button, heart and rupee groups go on screens wider than 16:9 (aspect.cpp). x is in the 2D port's units: the
+// screen is `w` wide around 304. TP HD places a group at a point stretched from the 608-unit layout, and its parts at
+// unstretched offsets from there. On a wider screen each part keeps its 16:9 distance from the edge it is nearest to.
+#pragma once
+
+namespace hud_layout {
+constexpr double kWide = 808;  // 16:9's width
+constexpr double kMid = 304;
+
+// where a point at x on the screen would be at 16:9
+inline double at_16x9(double x, double w) { return kMid + (x - kMid) * kWide / w; }
+// from its place at 16:9 to its place now: the left and right thirds go with their edge
+inline double anchor(double x16, double w) {
+    const double half = (w - kWide) / 2;
+    return x16 < 169.33 ? -half : x16 > 438.67 ? half : 0;
+}
+// how far a part drawn from a group at `group` moves, when it shows at `shown16` at 16:9
+inline double part_shift(double group, double shown16, double w) { return at_16x9(group, w) - group + anchor(shown16, w); }
+}  // namespace hud_layout

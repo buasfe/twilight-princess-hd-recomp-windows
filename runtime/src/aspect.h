@@ -1,6 +1,7 @@
 // Aspect ratio of the TV picture (Graphics menu, WWHD_ASPECT=window|16:10|21:9|32:9): see aspect.cpp.
 #pragma once
 #include <cstdint>
+#include <string>
 
 struct Cpu;
 
@@ -17,8 +18,8 @@ float requested();                 // what the setting asks for now
 float on_swap();
 float game();                      // aspect the game draws with this frame
 uint64_t game_frame();             // swaps so far
-bool full_menu();                  // the last swapped frame drew a full-screen menu at 16:9 in a wider picture
 void ss_reset();  // save state loaded: the game's screen size is set again
 void service(Cpu* c);  // main01's frame loop: applies a changed aspect to the game (setTvSize)
 void draw_dialogue_glow(Cpu* c);
+std::string screen_name(uint32_t root);  // a 2D screen's name in menu_layout_table.h: its top group and that group's first three children
 }  // namespace aspect
