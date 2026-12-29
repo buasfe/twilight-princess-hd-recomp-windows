@@ -4,6 +4,7 @@
 //   /vol/meta/...     -> <game>/meta/...
 //   /vol/save/...     -> <save dir>/...
 #include "../platform/filesystem.h"
+#include "../platform/save_file.h"
 
 #include <array>
 #include <filesystem>
@@ -31,10 +32,12 @@ enum FSStatus : int32_t {
     FS_ACCESS_ERROR = -10,
 };
 
-struct OpenFile {
+struct GuestFile {
     FILE* f;
     std::string path;  // guest path
     std::string mode;
+    std::string save;     // host path of the save this handle writes (platform/save_file.h); empty: any other file
+    std::string backups;  // where the save it replaces is kept; empty once that is done
 };
 struct OpenDir {
     DIR* d;
@@ -44,7 +47,7 @@ struct OpenDir {
 };
 
 std::mutex g_fs_mutex;
-std::unordered_map<uint32_t, OpenFile> g_files;
+std::unordered_map<uint32_t, GuestFile> g_files;
 std::unordered_map<uint32_t, OpenDir> g_dirs;
 uint32_t g_next_handle = 1;
 
@@ -136,17 +139,30 @@ void fill_stat(uint32_t out, const struct stat& st) {
     st32(out + 0x14, dir ? 0 : (uint32_t)st.st_size);
 }
 
+// a file of the game's save opened for writing: its writes go through platform/save_file.h
+bool writes_save(const std::string& gpath, const std::string& mode) {
+    return gpath.starts_with("/vol/save/") && mode.find_first_of("wa+") != std::string::npos;
+}
+std::string backups_path(const std::string& gpath) {
+    return config::save_dir + "/backups/" + gpath.substr(strlen("/vol/save/"));
+}
+void close_open_file(GuestFile& f) {
+    if (f.save.empty()) fclose(f.f);
+    else host::save_file::close(f.f, f.save);
+}
+
 int32_t open_file(const std::string& gpath, const std::string& mode, uint32_t out_handle) {
     std::string hp = read_path(gpath,mode);
     if (mode.find_first_of("wa") != std::string::npos) make_parent_dirs(hp);
     std::string m = mode;
     if (m.find('b') == std::string::npos) m += "b";
-    FILE* f = fopen(hp.c_str(), m.c_str());
+    const bool save = writes_save(gpath, mode);
+    FILE* f = save ? host::save_file::open(hp, m) : fopen(hp.c_str(), m.c_str());
     TRACE("[fs] open %s (%s) -> %s", gpath.c_str(), mode.c_str(), f ? "ok" : "not found");
     if (!f) return FS_NOT_FOUND;
     std::lock_guard<std::mutex> lk(g_fs_mutex);
     uint32_t h = g_next_handle++;
-    g_files[h] = {f, gpath, m};
+    g_files[h] = {f, gpath, m, save ? hp : "", save ? backups_path(gpath) : ""};
     st32(out_handle, h);
     return FS_OK;
 }
@@ -218,7 +234,7 @@ static int32_t close_file(uint32_t handle) {
     std::lock_guard<std::mutex> lk(g_fs_mutex);
     auto it = g_files.find(handle);
     if (it != g_files.end()) {
-        fclose(it->second.f);
+        close_open_file(it->second);
         g_files.erase(it);
     }
     return FS_OK;
@@ -262,6 +278,23 @@ HLE(coreinit, FSReadFileWithPosAsync) {
 HLE(coreinit, FSCloseFileAsync) { async_done(c, arg(c, 0), arg(c, 1), close_file(arg(c, 2)), arg(c, 4)); }
 HLE(coreinit, FSGetErrorCodeForViewer) { ret(c, 0); }
 
+// after a write to a save: the save itself now holds it (true for every other file)
+static bool store_save(uint32_t handle) {
+    std::lock_guard<std::mutex> lk(g_fs_mutex);
+    auto it = g_files.find(handle);
+    if (it == g_files.end() || it->second.save.empty()) return true;
+    GuestFile& f = it->second;
+    using host::save_file::Result;
+    const Result r = host::save_file::store(f.f, f.save, f.backups);
+    if (r == Result::Failed) {
+        LOG("[save] %s could not be written; the previous save is unchanged", f.path.c_str());
+        return false;
+    }
+    if (r == Result::StoredWithoutBackup) LOG("[save] %s written, but its previous version could not be kept", f.path.c_str());
+    else LOG("[save] %s written", f.path.c_str());
+    f.backups.clear();
+    return true;
+}
 HLE(coreinit, FSWriteFile) {
     uint32_t src = arg(c, 2), size = arg(c, 3), count = arg(c, 4);
     FILE* f = file(arg(c, 5));
@@ -270,7 +303,8 @@ HLE(coreinit, FSWriteFile) {
     {
         BlockingScope b;
         n = fwrite(mem::ptr(src), 1, (size_t)size * count, f);
-        fflush(f);
+        // the game takes this call's result as "saved": it has to be true by now
+        if (fflush(f) != 0 || !store_save(arg(c, 5))) n = 0;
     }
     ret(c, (uint32_t)(n / size));
 }
@@ -300,6 +334,7 @@ HLE(coreinit, FSReadDir) {
     struct dirent* de;
     while ((de = readdir(it->second.d))) {
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        if (it->second.gpath.starts_with("/vol/save/") && host::save_file::internal(de->d_name)) continue;
         struct stat st;
         auto path=it->second.path + "/" + de->d_name;
         auto replacement=mods::content::replacement(it->second.gpath + "/" + de->d_name);
@@ -369,7 +404,7 @@ void fs_ss_save(ss::Writer& w) {
     std::sort(keys.begin(), keys.end());
     w.u32((uint32_t)keys.size());
     for (uint32_t h : keys) {
-        OpenFile& f = g_files[h];
+        GuestFile& f = g_files[h];
         w.u32(h);
         w.str(f.path);
         w.str(f.mode);
@@ -389,7 +424,7 @@ void fs_ss_save(ss::Writer& w) {
 void fs_ss_load(ss::Reader& r) {
     std::lock_guard<std::mutex> lk(g_fs_mutex);
     uint32_t next = r.u32();
-    for (auto& [h, f] : g_files) fclose(f.f);
+    for (auto& [h, f] : g_files) close_open_file(f);
     g_files.clear();
     for (auto& [h, d] : g_dirs) closedir(d.d);
     g_dirs.clear();
@@ -400,13 +435,15 @@ void fs_ss_load(ss::Reader& r) {
         uint64_t pos = r.u64();
         // reopening must not truncate or create: writers continue in update mode
         std::string m = mode.find_first_of("wa+") != std::string::npos ? "r+b" : "rb";
-        FILE* f = fopen(read_path(gp,m).c_str(), m.c_str());
+        const std::string hp = read_path(gp,m);
+        const bool save = writes_save(gp, m);
+        FILE* f = save ? host::save_file::open(hp, m) : fopen(hp.c_str(), m.c_str());
         if (!f) {
             LOG("[savestate] cannot reopen %s", gp.c_str());
             continue;
         }
         host::file_seek(f,pos,SEEK_SET);
-        g_files[h] = {f, gp, mode};
+        g_files[h] = {f, gp, mode, save ? hp : "", save ? backups_path(gp) : ""};
     }
     n = r.u32();
     for (uint32_t i = 0; i < n && r.ok; i++) {

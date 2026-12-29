@@ -268,6 +268,11 @@ add_executable(mod_content_fs_test runtime/tools/mod_content_fs_test.cpp runtime
 target_include_directories(mod_content_fs_test PRIVATE runtime/src runtime/include)
 target_compile_options(mod_content_fs_test PRIVATE -UNDEBUG)
 target_link_libraries(mod_content_fs_test PRIVATE ZLIB::ZLIB Threads::Threads)
+# saves survive a killed process and failed writes are reported (platform/save_file.h), through the same handlers
+add_executable(save_safety_test runtime/tools/save_safety_test.cpp runtime/src/hle/fs.cpp runtime/src/mods/content.cpp runtime/src/mods/mod_archive.cpp)
+target_include_directories(save_safety_test PRIVATE runtime/src runtime/include)
+target_compile_options(save_safety_test PRIVATE -UNDEBUG)
+target_link_libraries(save_safety_test PRIVATE ZLIB::ZLIB Threads::Threads)
 
 
 # controls mapping unit tests (runtime/src/input_map.cpp)
@@ -427,6 +432,8 @@ target_compile_options(mod_cemu_test PRIVATE -UNDEBUG)
 add_test(NAME mod_cemu COMMAND mod_cemu_test)
 add_test(NAME mod_content_fs_off COMMAND mod_content_fs_test off)
 add_test(NAME mod_content_fs_on COMMAND mod_content_fs_test on)
+add_test(NAME save_safety COMMAND save_safety_test)
+add_test(NAME save_safety_kill COMMAND save_safety_test kill 60)
 add_test(NAME mod_cemu_backend COMMAND mod_package_test --cemu-backend)
 add_test(NAME mod_cemu_startup COMMAND mod_package_test --cemu-startup)
 add_test(NAME mod_content_startup COMMAND mod_package_test --content-startup)
