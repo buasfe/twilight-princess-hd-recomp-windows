@@ -25,6 +25,7 @@
 #include "amiibo.h"
 #include "aspect.h"
 #include "gx2/gx2.h"
+#include "held_animation.h"
 #include "interp.h"
 #include "title_movie.h"
 #include "mods/builtin.h"
@@ -559,7 +560,8 @@ void interp::blend_pane(uint32_t pane, std::vector<std::pair<uint32_t, uint32_t>
 }
 
 // J2DScreen::draw. Two horse-meter calls draw individual spurs using one
-// screen. Dialogue repositions its glow screen for each character. A pane's
+// screen. Dialogue repositions its glow screen for each character, and the
+// button highlight's screen goes to each highlighted button. A pane's
 // address cannot distinguish those draws, so let the game supply their exact
 // positions and alpha on both passes. Other screens still use pane history.
 extern "C" void f_02B433DC_orig(Cpu* c);
@@ -568,11 +570,29 @@ extern "C" void hook_02B433DC(Cpu* c) {
     const uint32_t caller = c->lr;
     const bool glow = caller == 0x02A83888;
     const auto draw = glow ? aspect::draw_dialogue_glow : f_02B433DC_orig;
-    if (!g_on || (caller != 0x02A4D3C4 && caller != 0x02A4D43C && !glow))
+    const bool highlight = caller == 0x02A31008 || caller == 0x02A31058;  // drawPikari, below
+    if (!g_on || (caller != 0x02A4D3C4 && caller != 0x02A4D43C && !glow && !highlight))
         return draw(c);
     const bool outer = std::exchange(g_reused_pane_screen, true);
     draw(c);
     g_reused_pane_screen = outer;
+}
+
+// dMeter2Draw_c::drawPikari(this, f32 x, f32 y, f32 scale, f32 rate, f32* frame, ..., u8 type, sound): the white glow of
+// a button whose action or item changed. The draw itself adds the rate to the frame, starts over (or stops at 0) at the
+// end, and plays a sound at one frame. Run again on hold passes it was over in 1/(N+1) of its time and then showed its
+// first, brightest frame for one TV frame. A hold pass draws it that share of a step ahead, not past its end, without
+// the sound, and puts the frame back.
+extern "C" void f_02A30B0C_orig(Cpu* c);
+extern "C" void hook_02A30B0C(Cpu* c) {
+    using namespace interp;
+    if (!g_on || !g_hold) return f_02A30B0C_orig(c);
+    const uint32_t at = c->r[4], frame = ld32(at);
+    const float end = ldf32(c->r[9] == 4 ? 0x10099DAC : 0x10099DA8);
+    c->f[4].ps0 = c->f[4].ps1 = held_advance(ldf32(at), float(c->f[4].ps0), end, g_phase, g_n);
+    c->r[10] = 0;
+    f_02A30B0C_orig(c);
+    st32(at, frame);
 }
 
 // dMsgScrnLight_c::draw adds 1 or the caller's rate to a character's
