@@ -86,8 +86,24 @@ void go(const Place& p) {
 // the full one); called this way by the reset to the title (02904CA0)
 constexpr uint32_t kSetNextStage = 0x02904C60;
 
+// debug: WWHD_TEST_SET=<frame>:<address>=<hex bytes>;... writes into the game's memory at that TV frame
+static void test_set() {
+    static const char* e = getenv("WWHD_TEST_SET");
+    if (!e || !*e) return;
+    char* p;
+    if (render::frame_count() < strtoull(e, &p, 10)) return;
+    uint32_t at = *p == ':' ? (uint32_t)strtoul(p + 1, &p, 16) : 0;
+    unsigned v;
+    if (at && *p == '=')
+        for (p++; sscanf(p, "%2x", &v) == 1 && isxdigit((unsigned char)p[1]); p += 2) st8(at++, (uint8_t)v);
+    LOG("[test] memory set: %.60s", e);
+    const char* next = strchr(e, ';');
+    e = next ? next + 1 : nullptr;
+}
+
 // main01's frame loop (interp.cpp), on the main thread; the volatile registers are free there
 void service(Cpu* c) {
+    test_set();
     static const uint32_t name = mem::runtime_alloc(8, 8);
     const auto warp = [&](const Place& p) {
         memset(mem::ptr(name), 0, 8);

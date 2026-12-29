@@ -1407,7 +1407,69 @@ static void dump_scan(Screen &s, const std::string &path) {
 static void request_present_dump(const std::string& path) { gfx::request_present_dump(path); }
 static std::atomic<bool> captureRequested{false};
 void request_capture() { captureRequested = true; }
+// debug: WWHD_TEST_FLASH=20 reads every TV frame back and logs each one whose mean brightness (0-255) jumps by more
+// than that; the frames around the first 12 jumps are written as flash_<n>.png, and the brightness of every frame to
+// brightness.csv. Slow: not for measurements
+static void test_flash(uint64_t frame) {
+  static const double limit = [] { const char* e = getenv("WWHD_TEST_FLASH"); return e ? atof(e) : 0; }();
+  if (limit <= 0 || !R.tv.scan || !R.tv.scan->image) return;
+  static std::vector<uint8_t> last;
+  static double before = -1;
+  static int jumps = 0, follow = 0;
+  static uint64_t frames = 0;
+  std::vector<uint8_t> now = read_surface_rgba(*R.tv.scan, R.tv.srgb.load());
+  uint64_t sum = 0, n = 0;
+  for (size_t i = 0; i + 3 < now.size(); i += 4 * 37, n++) sum += now[i] * 2u + now[i + 1] * 5u + now[i + 2];
+  const double mean = n ? double(sum) / double(n * 8) : 0;
+  const uint32_t w = R.tv.scan->extent.width, h = R.tv.scan->extent.height;
+  auto write = [&](uint64_t f, const std::vector<uint8_t>& px) {
+    if (px.size() == size_t(w) * h * 4) write_rgba_png("flash_" + std::to_string(f) + ".png", w, h, px);
+  };
+  static std::FILE* const csv = std::fopen("brightness.csv", "w");
+  if (csv) std::fprintf(csv, "%llu %.1f\n", (unsigned long long)frame, mean), std::fflush(csv);
+  if (follow > 0) follow--, write(frame, now);
+  if (before >= 0 && std::abs(mean - before) > limit) {
+    LOG("[flash] frame %llu: brightness %.1f -> %.1f", (unsigned long long)frame, before, mean);
+    if (++jumps <= 12) {
+      write(frame - 1, last);
+      write(frame, now);
+      follow = 1;
+    }
+  }
+  if (++frames % 1800 == 0) LOG("[flash] %llu frames checked, %d jumps", (unsigned long long)frames, jumps);
+  before = mean;
+  last = std::move(now);
+}
+// debug: WWHD_TEST_REGION=0.8:0:0.2:0.32 (x, y, width, height as parts of the TV picture) writes that part of every TV
+// frame at half size to region.rgb, one after another, and "frame width height" to region.txt. Not for measurements
+static void test_region(uint64_t frame) {
+  static float part[4];
+  static const bool on = [] {
+    const char* e = getenv("WWHD_TEST_REGION");
+    return e && sscanf(e, "%f:%f:%f:%f", &part[0], &part[1], &part[2], &part[3]) == 4;
+  }();
+  if (!on || !R.tv.scan || !R.tv.scan->image) return;
+  static std::FILE *const out = std::fopen("region.rgb", "wb"), *const list = std::fopen("region.txt", "w");
+  if (!out || !list) return;
+  const uint32_t w = R.tv.scan->extent.width, h = R.tv.scan->extent.height;
+  const std::vector<uint8_t> px = read_surface_rgba(*R.tv.scan, R.tv.srgb.load());
+  if (px.size() != size_t(w) * h * 4) return;
+  const uint32_t x0 = std::min(uint32_t(part[0] * w), w), y0 = std::min(uint32_t(part[1] * h), h);
+  const uint32_t rw = std::min(uint32_t(part[2] * w), w - x0) / 2, rh = std::min(uint32_t(part[3] * h), h - y0) / 2;
+  std::vector<uint8_t> rgb(size_t(rw) * rh * 3);
+  for (uint32_t y = 0; y < rh; y++)
+    for (uint32_t x = 0; x < rw; x++)
+      for (uint32_t k = 0; k < 3; k++) {
+        const size_t at = (size_t(y0 + 2 * y) * w + x0 + 2 * x) * 4 + k, row = size_t(w) * 4;
+        rgb[(size_t(y) * rw + x) * 3 + k] = uint8_t((px[at] + px[at + 4] + px[at + row] + px[at + row + 4] + 2) / 4);
+      }
+  std::fwrite(rgb.data(), 1, rgb.size(), out);
+  std::fprintf(list, "%llu %u %u\n", (unsigned long long)frame, rw, rh);
+  if (frame % 30 == 0) std::fflush(out), std::fflush(list);
+}
 static void frame_dumps(uint64_t frame) {
+  test_region(frame);
+  test_flash(frame);
   static const std::vector<uint64_t> frames = [] {
     std::vector<uint64_t> f;
     if (const char *e = getenv("WWHD_DUMP_FRAMES"))
