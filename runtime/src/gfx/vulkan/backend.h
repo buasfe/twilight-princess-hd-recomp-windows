@@ -195,6 +195,8 @@ void resample(Surface*,Surface*,uint32_t slices,float uMax=1,float vMax=1,uint32
 // WWHD_VK_DEPTH_COPY=draw / =none override this for tests
 enum class DepthCopyOverride { None, Draw, Unsupported };
 extern DepthCopyOverride g_depthCopyOverride;
+void quit_request(const char* from);  // quit_sdl.cpp: quits, or asks first while a game is played (main thread)
+void quit_poll();                     // main loop
 float res_scale();void set_res_scale(float);void latch_res_scale();
 uint64_t next_write_seq();
 inline void mark_gpu_written(Surface* s){s->gpuWritten=true;s->writeSeq=next_write_seq();}

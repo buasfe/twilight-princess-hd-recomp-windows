@@ -151,8 +151,11 @@ int main(){
   input::update();assert(motorLow==0xFFFF);
   SDL_Delay(600);assert(motorLow==0);  // no update for a while (main loop stalled): the watchdog stops it
   rumble::pro_motor(0,true);input::update();assert(motorLow==0xFFFF);  // (the game sends it every frame)
-  SDL_Event quit{};quit.type=SDL_EVENT_QUIT;SDL_PushEvent(&quit);assert(motorLow==0);  // the app ends now
-  input::update();assert(motorLow==0);
+  // a request to quit can be answered with Keep playing (quit_sdl.cpp): the controller keeps its rumble
+  SDL_Event quit{};quit.type=SDL_EVENT_QUIT;SDL_PushEvent(&quit);for(SDL_Event e;SDL_PollEvent(&e);)input::handle_event(e);
+  rumble::pro_motor(0,true);input::update();assert(motorLow==0xFFFF);
+  quit.type=SDL_EVENT_TERMINATING;SDL_PushEvent(&quit);assert(motorLow==0);  // the system ends the process now
+  input::update();assert(motorLow==0);  // for good (quitting calls stop_rumble_now itself)
  }else{
   assert(motorLow==0);puts("input_sdl_test: no window has the keyboard here, rumble checked with the motors still only");
  }

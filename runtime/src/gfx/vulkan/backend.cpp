@@ -2468,13 +2468,10 @@ static void test_fullscreen_key() {
 // Closing the TV window ends the game. SDL only sends SDL_EVENT_QUIT once every window is closed, so
 // with the GamePad window open the close button of the TV window did nothing. Closing the GamePad
 // window only hides it (WWHD_NO_GAMEPAD=1 starts without it).
-static void quit_game() {
-  gx2::checkpoint_vulkan_caches();
-  std::_Exit(0);
-}
+// While a game is being played both ask first (quit_sdl.cpp).
 static bool close_request(const SDL_Event& event) {
   if (event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
-  if (event.window.windowID == SDL_GetWindowID(R.tv.window)) quit_game();
+  if (event.window.windowID == SDL_GetWindowID(R.tv.window)) quit_request("TV window closed");
   if (R.drc.window && event.window.windowID == SDL_GetWindowID(R.drc.window)) {
     ::hostui::drc_window_closed();  // hidden until Ctrl+G or the settings overlay shows it again
     LOG("[display] GamePad window closed (hidden); the game keeps running");
@@ -2491,7 +2488,7 @@ void run_main_loop() {
   for (;;) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-      if (event.type == SDL_EVENT_QUIT) quit_game();
+      if (event.type == SDL_EVENT_QUIT) { quit_request("Quit"); continue; }
       if (close_request(event)) continue;
       if (fullscreen_key(event)) continue;
       if (drc_key(event)) continue;
@@ -2516,6 +2513,7 @@ void run_main_loop() {
     }
     input::update();
     ::hostui::run_posted();  // option changes from the settings overlay (render thread)
+    quit_poll();
     test_drc_key();
     test_fullscreen_key();
     if (const int m = gfx::display_test_mode(frame_count()); m >= 0)

@@ -15,6 +15,8 @@
 //   WWHD_TEST_OVERLAY=perf                     only the performance overlay
 #pragma once
 #include <cstdint>
+#include <functional>
+#include <string>
 
 struct ImDrawData;
 
@@ -26,6 +28,14 @@ void set_open(bool open);   // any thread
 bool blocks_input();
 // the overlay has keyboard, mouse and controller (the menu is open); hosts route the pointer by this
 bool captures();
+// The quit prompt, over the game (SDL host; quit_prompt.h decides when): `problem` is why a save state could not be
+// written, or empty. `answer` runs on the main thread. Closing the overlay any other way (Esc, F1, B) is Cancel.
+enum class QuitAnswer { Cancel, Quit, SaveStateAndQuit };
+void ask_quit(const std::string& problem, std::function<void(QuitAnswer)> answer);  // main thread
+void answer_quit(QuitAnswer a);  // any thread: what the prompt's buttons do
+void show_quit_saving();    // after SaveStateAndQuit: "saving" until the process ends or the next ask_quit
+void end_quit();            // takes the prompt away
+double quit_prompt_age();   // seconds since the prompt was last drawn (or asked for, while it has not been); < 0: none
 bool perf_shown();          // performance overlay (FPS, frame time) on
 void set_perf_shown(bool on);
 

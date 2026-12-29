@@ -43,6 +43,7 @@ bool drc_shown();
 void show_drc(bool on);
 void set_pro_controller(bool on);  // Input: keyboard and controllers act as a Pro Controller (or the GamePad)
 
+void request_quit();               // SDL host, main thread: the overlay's Quit button; asks first while a game is played
 const char* name();                // "AppKit" or "SDL"
 void set_clipboard(const std::string& text);  // main thread: put text on the system clipboard
 

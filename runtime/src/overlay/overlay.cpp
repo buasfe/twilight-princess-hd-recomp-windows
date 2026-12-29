@@ -18,6 +18,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -43,6 +44,7 @@ namespace gfxvk { bool buffer_cache_enabled(); }  // gfx/vulkan/buffer_cache.h
 #include "../mods/posture.h"
 #include "../motion/motion.h"
 #include "../platform/keycodes.h"
+#include "../quit_prompt.h"
 #include "../rumble.h"
 #include "../interp.h"
 #include "../runtime.h"
@@ -1565,6 +1567,9 @@ void settings_window() {
                 }
             }
             U.select_tab = -1;
+#if defined(WWHD_SDL_HOST) && !defined(__ANDROID__)
+            if (ImGui::TabItemButton("Quit game", ImGuiTabItemFlags_Trailing)) hostui::post([] { hostui::request_quit(); });
+#endif
             ImGui::EndTabBar();
         }
     }
@@ -1576,11 +1581,126 @@ void settings_window() {
     g_pad_b_used = false;
 }
 
+// ---------------------------------------------------------------- quit prompt
+enum class QuitPage { None, Ask, Answered, Saving };  // Answered: quitting, or about to show Saving
+struct QuitUi {
+    std::mutex mu;
+    QuitPage page = QuitPage::None;
+    std::string problem;
+    std::function<void(QuitAnswer)> answer;
+    bool focus = false;     // just shown: the cursor goes to Keep playing
+    double seen = 0;        // last drawn
+};
+QuitUi Q;
+std::atomic<bool> g_quit_page{false};
+
+void quit_window() {
+    QuitPage page;
+    std::string problem;
+    bool focus;
+    {
+        std::lock_guard<std::mutex> lk(Q.mu);
+        page = Q.page;
+        problem = Q.problem;
+        focus = std::exchange(Q.focus, false);
+        Q.seen = now_s();
+    }
+    if (page == QuitPage::None) return;
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, ds, IM_COL32(0, 0, 0, 130));
+    if (page == QuitPage::Answered) return;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, ds.x * 0.94f), 0), ImGuiCond_Always);
+    if (focus) ImGui::SetNextWindowFocus();
+    const ImGuiWindowFlags fl = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin("Quit Twilight Princess HD?", nullptr, fl)) {
+        if (page == QuitPage::Saving) {
+            ImGui::TextWrapped("Writing save state slot %d. The game quits when it is stored.", quitprompt::kSaveSlot);
+        } else {
+            if (!problem.empty()) warn("The save state could not be written: %s", problem.c_str());
+            ImGui::TextWrapped("Progress since your last in-game save is lost.");
+            if (problem.empty())
+                note("Save State and Quit keeps it in save state slot %d (Saves tab), replacing what is there. Save states "
+                     "work with this version only: use the game's own save for progress you want to keep.",
+                     quitprompt::kSaveSlot);
+            ImGui::Spacing();
+            const float w = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
+            if (ImGui::Button("Keep playing", ImVec2(w, 0))) set_open(false);
+            if (focus) {
+                ImGui::SetItemDefaultFocus();
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Quit", ImVec2(w, 0))) answer_quit(QuitAnswer::Quit);
+            if (problem.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Save State and Quit", ImVec2(w, 0))) answer_quit(QuitAnswer::SaveStateAndQuit);
+            }
+            if (controller_pressed(input_map::kPadB)) set_open(false);
+        }
+    }
+    ImGui::End();
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- API
+// takes the prompt away and reports the answer (once)
+void answer_quit(QuitAnswer a) {
+    std::function<void(QuitAnswer)> fn;
+    {
+        std::lock_guard<std::mutex> lk(Q.mu);
+        if (Q.page != QuitPage::Ask) return;
+        Q.page = a == QuitAnswer::Cancel ? QuitPage::None : QuitPage::Answered;
+        g_quit_page = Q.page != QuitPage::None;
+        fn = std::move(Q.answer);
+    }
+    if (fn) hostui::post([fn, a] { fn(a); });
+}
+void ask_quit(const std::string& problem, std::function<void(QuitAnswer)> answer) {
+    {
+        std::lock_guard<std::mutex> lk(Q.mu);
+        Q.page = QuitPage::Ask;
+        Q.problem = problem;
+        Q.answer = std::move(answer);
+        Q.focus = true;
+        Q.seen = now_s();
+    }
+    g_quit_page = true;
+    set_open(true);
+}
+void show_quit_saving() {
+    {
+        std::lock_guard<std::mutex> lk(Q.mu);
+        Q.page = QuitPage::Saving;
+        Q.seen = now_s();
+    }
+    g_quit_page = true;
+    set_open(true);
+}
+void end_quit() {
+    {
+        std::lock_guard<std::mutex> lk(Q.mu);
+        Q.page = QuitPage::None;
+        Q.answer = nullptr;
+    }
+    g_quit_page = false;
+    set_open(false);
+}
+double quit_prompt_age() {
+    std::lock_guard<std::mutex> lk(Q.mu);
+    return Q.page == QuitPage::None ? -1 : now_s() - Q.seen;
+}
 bool is_open() { return g_open.load(std::memory_order_relaxed); }
 void set_open(bool open) {
+    if (!open && g_quit_page.load()) {
+        {
+            std::lock_guard<std::mutex> lk(Q.mu);
+            if (Q.page != QuitPage::Ask) return;  // stays until the process ends or end_quit
+        }
+        answer_quit(QuitAnswer::Cancel);
+    }
     if (g_open.exchange(open) == open) return;
     for (auto& k : g_held_keys) k = false;
     input::release_keys();  // keys held now belong to the menu (opening) or are not stuck in the game (closing)
@@ -1761,7 +1881,8 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
         d->AddText(ImGui::GetFont(), size, {at.x + 1, at.y + 1}, IM_COL32(0, 0, 0, 200), s);
         d->AddText(ImGui::GetFont(), size, at, IM_COL32(255, 250, 235, 255), s);
     }
-    if (open) settings_window();
+    if (open && g_quit_page.load()) quit_window();
+    else if (open) settings_window();
     if (perf) perf_window(open);
     if (!toast.empty()) {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 24), ImGuiCond_Always, ImVec2(0.5f, 1.0f));

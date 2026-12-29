@@ -243,12 +243,11 @@ void stop_rumble_now(){
  std::unique_lock lk(g_pads_mu,std::try_to_lock);
  if(lk.owns_lock())rumble_all_locked(0,0);
 }
-// SDL_EVENT_QUIT and closing the TV window end the process at once (std::_Exit in the renderer's
-// loop): an event watch sees them as they arrive, before the loop does
+// The system ends the process: an event watch sees it as it arrives, before the main loop does. Closing the TV window
+// and SDL_EVENT_QUIT may only ask (quit_sdl.cpp), and the game keeps its rumble after Keep playing: quitting there
+// calls stop_rumble_now itself.
 static bool rumble_quit_watch(void*,SDL_Event* event){
- if(event->type==SDL_EVENT_QUIT||event->type==SDL_EVENT_TERMINATING||
-    (event->type==SDL_EVENT_WINDOW_CLOSE_REQUESTED&&g_prompt_window&&event->window.windowID==SDL_GetWindowID(g_prompt_window)))
-  stop_rumble_now();
+ if(event->type==SDL_EVENT_TERMINATING)stop_rumble_now();
  return true;
 }
 bool has_rumble(){return true;}
