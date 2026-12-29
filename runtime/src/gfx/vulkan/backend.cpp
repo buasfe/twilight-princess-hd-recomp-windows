@@ -52,6 +52,7 @@
 #include <vulkan/vulkan_beta.h>
 
 namespace gx2 { uint64_t flips_presented(); void checkpoint_vulkan_caches(); }
+namespace peekz { void publish(uint32_t key, uint32_t depth); }
 #include "../../interp.h"
 
 namespace gfxvk {
@@ -747,6 +748,107 @@ static void cleanup_submission(Renderer::Submission& slot) {
            "reset descriptor pool");
   ++R.submissionGeneration;
 }
+namespace {
+constexpr uint32_t kDepthPeekCapacity = 256;
+struct DepthPeek {
+  uint32_t key;
+  VkFormat format;
+};
+struct DepthReadback {
+  Buffer buffer;
+  std::vector<DepthPeek> points;
+};
+std::array<DepthReadback, std::tuple_size_v<decltype(R.submissions)>> depth_readbacks;
+
+void collect_depth_peeks() {
+  // Publish signalled slots in order, even when a drain waits on the newest
+  // fence first. Multiple frames can use the same guest result address.
+  std::array<size_t, depth_readbacks.size()> ready{};
+  size_t count = 0;
+  for (size_t index = 0; index < depth_readbacks.size(); ++index) {
+    const auto& slot = R.submissions[index];
+    if (slot.pending && !depth_readbacks[index].points.empty() &&
+        vkGetFenceStatus(R.device, slot.fence) == VK_SUCCESS)
+      ready[count++] = index;
+  }
+  std::sort(ready.begin(), ready.begin() + count, [](size_t a, size_t b) {
+    return R.submissions[a].serial < R.submissions[b].serial;
+  });
+  for (size_t index = 0; index < count; ++index) {
+    auto& readback = depth_readbacks[ready[index]];
+    const auto* bytes = static_cast<const uint8_t*>(readback.buffer.mapped);
+    for (size_t point = 0; point < readback.points.size(); ++point) {
+      const auto [key, format] = readback.points[point];
+      uint32_t depth;
+      if (format == VK_FORMAT_D16_UNORM) {
+        uint16_t value;
+        std::memcpy(&value, bytes + point * 4, sizeof value);
+        depth = value == 0xFFFF ? 0xFFFFFF : uint32_t(value) << 8;
+      } else {
+        float value;
+        std::memcpy(&value, bytes + point * 4, sizeof value);
+        depth = std::isfinite(value) ? uint32_t(std::clamp(value, 0.0f, 1.0f) * 16777215.0f) : 0xFFFFFF;
+      }
+      peekz::publish(key, depth);
+    }
+    readback.points.clear();
+  }
+}
+}  // namespace
+
+void peek_z(const uint32_t* p, uint32_t n) {
+  if (n < 4) return;
+  collect_depth_peeks();
+  Surface* depth = nullptr;
+  const auto range = R.surfaces.equal_range(p[0]);
+  for (auto it = range.first; it != range.second; ++it) {
+    auto* surface = it->second.get();
+    if (surface->isDepth && surface->gpuWritten && surface->image &&
+        (!depth || surface->writeSeq > depth->writeSeq))
+      depth = surface;
+  }
+  if (!depth) return;
+  const VkFormat format = depth->fmt.pixel;
+  if (format != VK_FORMAT_D16_UNORM && format != VK_FORMAT_D32_SFLOAT &&
+      format != VK_FORMAT_D32_SFLOAT_S8_UINT)
+    return;
+
+  auto& readback = depth_readbacks[R.activeSubmission];
+  const uint32_t first = static_cast<uint32_t>(readback.points.size());
+  const uint32_t count = std::min({(n - 1) / 3, 64u, kDepthPeekCapacity - first});
+  if (!count) return;
+  if (!readback.buffer.buffer) {
+    readback.buffer = create_readback_buffer(kDepthPeekCapacity * sizeof(uint32_t));
+    readback.points.reserve(kDepthPeekCapacity);
+  }
+  std::array<VkBufferImageCopy, 64> copies{};
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t* point = p + 1 + i * 3;
+    auto& copy = copies[i];
+    copy.bufferOffset = (first + i) * sizeof(uint32_t);
+    copy.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    copy.imageOffset = {int32_t(std::min(uint32_t(point[0] * depth->sx), depth->extent.width - 1)),
+                        int32_t(std::min(uint32_t(point[1] * depth->sy), depth->extent.height - 1)), 0};
+    copy.imageExtent = {1, 1, 1};
+    readback.points.push_back({point[2], format});
+  }
+  end_encoder();
+  const auto layout = depth->layout;
+  transition_image(depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  auto cmd = command_buffer();
+  vkCmdCopyImageToBuffer(cmd, depth->image, depth->layout, readback.buffer.buffer, count, copies.data());
+  VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+  host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  host.srcQueueFamilyIndex = host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  host.buffer = readback.buffer.buffer;
+  host.offset = first * sizeof(uint32_t);
+  host.size = count * sizeof(uint32_t);
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                       0, 0, nullptr, 1, &host, 0, nullptr);
+  transition_image(depth, layout);
+}
+
 static void retire_submission(Renderer::Submission& slot, WaitTiming& timing=submitWait) {
   if (!slot.pending) return;
   VkResult status=vkGetFenceStatus(R.device,slot.fence);
@@ -755,6 +857,7 @@ static void retire_submission(Renderer::Submission& slot, WaitTiming& timing=sub
       return vkWaitForFences(R.device,1,&slot.fence,VK_TRUE,UINT64_MAX);
     },rprof::kWaitGpu),"wait submission retirement");
   } else vk_check(status,"submission fence status");
+  collect_depth_peeks();
   collect_gpu_timestamp_queries(slot);
   if(R.gpuPassTimestampsEnabled) collect_gpu_pass_queries(slot);
   cleanup_submission(slot);
@@ -2102,6 +2205,13 @@ void save_renderer_caches() {
   // Called during orderly shutdown under the renderer execution lock.
   reset_feedback_images();
   wait_idle();
+  for (auto& readback : depth_readbacks) {
+    if (!readback.buffer.buffer) continue;
+    vkUnmapMemory(R.device, readback.buffer.memory);
+    vkDestroyBuffer(R.device, readback.buffer.buffer, nullptr);
+    vkFreeMemory(R.device, readback.buffer.memory, nullptr);
+    readback.buffer = {};
+  }
   destroy_gpu_timestamp_queries();
   vk::save_shader_cache();
   save_pipeline_cache();

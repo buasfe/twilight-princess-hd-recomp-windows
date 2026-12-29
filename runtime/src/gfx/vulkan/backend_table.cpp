@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 namespace gx2 { void checkpoint_vulkan_caches(); }
+namespace peekz { void reset(); }
 
 #if defined(__APPLE__) && !defined(WWHD_SDL_HOST)
 // AppKit host (gfx/display.mm): windows exist, each view gets a CAMetalLayer for a Vulkan surface
@@ -49,6 +50,7 @@ const Backend& vulkan_backend() {
         b.clear_depth_stencil = gfxvk::clear_depth_stencil;
         b.copy_surface = gfxvk::copy_surface;
         b.copy_to_scan = gfxvk::copy_to_scan;
+        b.peek_z = gfxvk::peek_z;
         b.swap = gfxvk::swap;
         b.set_frame_aspect = gfxvk::set_frame_aspect;
         b.frames_completed = gfxvk::frames_completed;
@@ -59,6 +61,7 @@ const Backend& vulkan_backend() {
         b.wait_idle = gfxvk::wait_idle;
         b.write_back = gfxvk::write_back_linear_targets;
         b.ss_reset = [] {
+            peekz::reset();
             gfxvk::ss_reset_surfaces();
             gfxvk::buffer_cache_invalidate_all();  // restored memory: every cached range is re-read
             // save-state replacement can change microcode without advancing the frame

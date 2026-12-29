@@ -23,10 +23,15 @@ namespace peekz {
 static std::mutex g_mu;
 static std::unordered_map<uint32_t, uint32_t> g_depth;  // result address -> 24-bit depth (0xFFFFFF = far)
 
-// GPU completion (metal_main.mm)
+// GPU completion
 void publish(uint32_t dst, uint32_t depth) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_depth[dst] = depth;
+}
+
+void reset() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_depth.clear();
 }
 }  // namespace peekz
 

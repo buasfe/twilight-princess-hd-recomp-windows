@@ -20,6 +20,8 @@
 #include <stdexcept>
 #include <string>
 
+extern "C" void hook_029196A0(Cpu*);
+
 namespace gfxvk {
 extern uint64_t g_stat_full_checks, g_stat_uploads;
 void request_tv_dump(const std::string&,int);
@@ -521,6 +523,68 @@ void dynamic_uniform_check(Surface& s) {
  }
  fprintf(stderr,"[renderer smoke] dynamic UBO immutable draws, VS/PS binding order and fresh sets after pool reset passed\n");
 }
+void depth_peek_check() {
+    const uint32_t object = mem::host_alloc(20, 256);
+    const uint32_t near_result = mem::host_alloc(4, 4);
+    const uint32_t far_result = mem::host_alloc(4, 4);
+    st32(object + 8, near_result);
+    st32(object + 16, far_result);
+    set_res_scale(2);
+    set_frame_aspect(64.0f / 27.0f);
+    latch_res_scale();
+    for (uint32_t format : {0x05u, 0x0Eu, 0x11u}) {
+        SurfaceDesc desc;
+        desc.addr = mem::host_alloc(64 * 36 * 4, 256);
+        desc.width = desc.pitch = 64;
+        desc.height = 36;
+        desc.format = format;
+        desc.isDepth = true;
+        auto* surface = find_or_create_surface(desc, true);
+        require(surface && surface->extent.width == 171 && surface->extent.height == 72,
+                "depth peek fixture has wrong 2x ultrawide extent");
+        transition_image(surface, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearDepthStencilValue clear{1.0f, 0};
+        VkImageSubresourceRange range{surface->aspect, 0, 1, 0, 1};
+        vkCmdClearDepthStencilImage(command_buffer(), surface->image, surface->layout, &clear, 1, &range);
+        mark_gpu_written(surface);
+        const uint32_t request[] = {desc.addr, 20, 10, near_result, 21, 10, far_result};
+        peek_z(request, std::size(request));
+        flush_async();
+
+        // Write one nearer texel at the scaled position. The later point
+        // readback must supersede the older far result for the same key.
+        transition_image(surface, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        auto upload = allocate_upload(4, 4);
+        if (format == 0x05) {
+            const uint16_t value = 0x4000;
+            std::memcpy(upload.mapped, &value, sizeof value);
+        } else {
+            const float value = 0.25f;
+            std::memcpy(upload.mapped, &value, sizeof value);
+        }
+        VkBufferImageCopy point{};
+        point.bufferOffset = upload.offset;
+        point.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        point.imageOffset = {53, 20, 0};  // guest point (20, 10) on the 171x72 target
+        point.imageExtent = {1, 1, 1};
+        vkCmdCopyBufferToImage(command_buffer(), upload.buffer, surface->image, surface->layout, 1, &point);
+        peek_z(request, std::size(request));
+        flush_async();
+        flush();
+        st8(object, 2);
+        Cpu c{};
+        c.r[3] = object;
+        hook_029196A0(&c);
+        const auto actual = ld32(near_result);
+        require((actual == 0x3FFFFF || actual == 0x400000) && ld32(far_result) == 0xFFFFFF,
+                "depth peeks did not report the near and far GPU values");
+    }
+    set_frame_aspect(16.0f / 9.0f);
+    set_res_scale(1);
+    latch_res_scale();
+    fprintf(stderr, "[renderer smoke] scaled depth peeks, near/far samples and ordered retirement passed\n");
+}
+
 void television_scale_check() {
     const auto cb_addr = mem::host_alloc(sizeof(GX2::GX2ColorBuffer), 256);
     auto* cb = reinterpret_cast<GX2::GX2ColorBuffer*>(mem::ptr(cb_addr));
@@ -655,6 +719,7 @@ int renderer_smoke_test() {
    fprintf(stderr,"[renderer smoke] depth/stencil upload and clear passed\n");
    depth_copy_check();
    volume_target_check();
+   depth_peek_check();
    television_scale_check();
    Image rendered(64,64,0x1a);dynamic_uniform_check(rendered.s);vertex_window_check(rendered.s);triangle(rendered.s);
    if(R.tv.scan)destroy_surface_image(R.tv.scan.get());R.tv.scan=std::make_unique<Surface>();auto& scan=*R.tv.scan;scan.width=64;scan.height=64;scan.format=0x1a;scan.fmt=format_info(scan.format,false);create_surface_image(&scan,false);resample(&rendered.s,&scan,1);mark_gpu_written(&scan);
