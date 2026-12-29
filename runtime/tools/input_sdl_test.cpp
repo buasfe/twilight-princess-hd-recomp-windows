@@ -42,6 +42,9 @@ static void set_env(const char* name,const char* value){
 int main(){
  SDL_SetHint(SDL_HINT_VIDEO_DRIVER,"dummy");
  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
+ // only the test's own virtual controllers: a real one plugged into this computer is preferred to them
+ for(const char* driver:{SDL_HINT_JOYSTICK_HIDAPI,SDL_HINT_JOYSTICK_RAWINPUT,SDL_HINT_JOYSTICK_WGI,SDL_HINT_JOYSTICK_DIRECTINPUT,
+                         SDL_HINT_JOYSTICK_GAMEINPUT,SDL_HINT_XINPUT_ENABLED})SDL_SetHint(driver,"0");
  assert(SDL_Init(SDL_INIT_EVENTS|SDL_INIT_VIDEO));
  input::init();input_map::set_current(input_map::Mapping::defaults(),false);
  auto key=[](SDL_Scancode code,bool down){SDL_Event e{};e.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;e.key.scancode=code;input::handle_event(e);};
