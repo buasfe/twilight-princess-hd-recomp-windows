@@ -67,7 +67,12 @@ on macOS (`~/Library/Application Support/Cemu/mlc01/usr/save/00050000/1019e500`)
 folder: the game's save folder, its `user` folder, an account folder (`80000001`) or a folder with the Quest
 Logs. Only `ZTP00.dat` to `ZTP02.dat` (3,584 bytes each, checked) and `COMMON.dat` are copied, into
 `save/user`; a save already there is moved to `save/user.backup-<time>` first. The terminal setup does the same
-with `--import-save FOLDER`. On macOS it first checks for Apple's Command
+with `--import-save FOLDER`. Update an earlier version: the welcome screen of a portable release can take over an earlier portable
+installation (terminal setup: `--from-install FOLDER`), given the folder of the earlier release or the one the game was
+installed in. A game folder of its own is updated in place. A game inside the old release folder is only read: its saves,
+settings, controls and mods are copied to the new installation; save states and shader caches are not, they work with the
+build that wrote them only. Before an update or repair replaces a game, its saves, settings and controls are copied to
+`save/backups/before-<version>-<time>`. On macOS it first checks for Apple's Command
 Line Tools and offers Apple's installer, as the Terminal launcher does.
 
 Finding the release folder: the program looks for `tools/installer/setup.py` next to itself (macOS: next
@@ -139,7 +144,7 @@ One JSON object per line. Events on stdout all have `"event"`:
 | `hello` | `version`, `platform`, `data_dir`, `app_dir`, `log`, `portable`, `package`, `installed` (state or null), `game_files`, `game_dir`, `free_bytes`, `toolchain`, `cemu_save` (Cemu's save of the game, or empty) |
 | `log` | `text` (also written to `setup.log`) |
 | `plan` | `steps`: `[{id, title}]` of the installation that starts |
-| `step` | `n`, `total`, `title`, `id` (`keys`, `archive`, `folder`, `compiler`, `extract`, `copy`, `translate`, `compile`, `app`) |
+| `step` | `n`, `total`, `title`, `id` (`keys`, `archive`, `folder`, `previous`, `compiler`, `extract`, `copy`, `translate`, `compile`, `app`) |
 | `progress` | `label`, `done`, `total`, `detail` |
 | `reply` | `id` and `cmd` of the request, `ok`; on failure `problem` and `message` |
 | `fatal` | `message` (setup cannot run, e.g. the wrong release for this system) |
@@ -149,8 +154,9 @@ Requests on stdin: `{"cmd": ..., "id": n, ...}`
 | cmd | fields | reply |
 |---|---|---|
 | `probe` | `path` | `kind` (`image`/`archive`/`folder`), `disc_key` (found next to the image), `common_key` (where one was found); for a folder `in_place`, `bytes`; for an archive `title`, `folder`, `bytes`, `message` (which title is used and why); problem `wrong_title` when the archive has no usable game |
+| `previous` | `path` | an earlier portable installation: `data_dir`, `version`, `copy` (true: install with source `previous`; false: it is the current installation now, and a `hello` follows); problem `previous` |
 | `check_keys` | `image`, optional `disc_key_file`, `common_key_file` or `common_key_hex` | `title_id`, `files`, `bytes`; problems `disc_key_wrong`, `common_key_wrong`, `wrong_title`, ... |
-| `install` | `source` (`image`/`archive`/`folder`/`installed`), `path`, optional `jobs` | streams `plan`/`step`/`progress`/`log`, then `app`, `exe`, `data_dir`, `game_dir`, `toolchain_bytes` |
+| `install` | `source` (`image`/`archive`/`folder`/`previous`/`installed`), `path`, optional `jobs` | streams `plan`/`step`/`progress`/`log`, then `app`, `exe`, `data_dir`, `game_dir`, `toolchain_bytes` |
 | `import_save` | `path` (a Cemu or Wii U save folder) | `message` (what was copied, where the save that was there went); problem `save` (no save there, several Wii U users, a Quest Log of the wrong size) |
 | `remove_toolchain` | | `freed` bytes |
 | `shortcut` | | `path` of the created shortcut |
