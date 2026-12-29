@@ -1175,6 +1175,18 @@ static VkSemaphore new_semaphore() {
   vk_check(vkCreateSemaphore(R.device, &si, nullptr, &sem), "create presentation semaphore");
   return sem;
 }
+// debug: WWHD_FRAME_LOG=file writes when each TV frame was handed to the display (milliseconds, one a line)
+static void log_frame_time() {
+  static std::FILE* const file = [] {
+    const char* path = std::getenv("WWHD_FRAME_LOG");
+    return path && *path ? std::fopen(path, "w") : nullptr;
+  }();
+  if (!file) return;
+  static const auto start = std::chrono::steady_clock::now();
+  std::fprintf(file, "%.3f\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+  static int unwritten = 0;
+  if (++unwritten == 30) unwritten = 0, std::fflush(file);
+}
 static void present(Screen &s) {
 #ifdef __ANDROID__
   if (&s == &R.tv && s.window) {
@@ -1335,6 +1347,7 @@ static void present(Screen &s) {
   VkResult pr = timed_call(timing.present, [&] {
     return vkQueuePresentKHR(R.queue, &pi);
   }, rprof::kWaitPresent);
+  if (&s == &R.tv) log_frame_time();
 #ifdef __ANDROID__
   // SUBOPTIMAL here only says the compositor rotates the picture (identity pre-transform, see
   // make_swapchain); size changes come as window events. Rebuilding would happen every frame.
