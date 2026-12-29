@@ -259,6 +259,7 @@ void init_context() {
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.BackendPlatformName = "wwhd";
     io.ConfigNavCaptureKeyboard = true;
+    io.ConfigDebugHighlightIdConflicts = false;  // a tooltip for programmers; test runs log conflicts (test_id)
     setup_style();
     setup_fonts();
     ImGui::GetStyle().FontSizeBase = 17.0f;
@@ -288,6 +289,37 @@ TestSwitch parse_test() {
     for (int i = 0; i < kTabs; i++)
         if (tab == kTabIds[i]) t.tab = i;
     return t;
+}
+
+// debug: WWHD_TEST_CLICK=200:0.43:0.52,... left clicks at TV frame 200, at that part of the window's width and height
+// (the menu only, held for three frames)
+void test_clicks(std::vector<Event>& events) {
+    struct Click { unsigned long long frame; float x, y; };
+    static const std::vector<Click> clicks = [] {
+        std::vector<Click> v;
+        Click c;
+        int n;
+        for (const char* e = getenv("WWHD_TEST_CLICK"); e && sscanf(e, "%llu:%f:%f%n", &c.frame, &c.x, &c.y, &n) == 3; e += n + 1) {
+            v.push_back(c);
+            if (e[n] != ',') break;
+        }
+        return v;
+    }();
+    static size_t next = 0;
+    static int held = -1;
+    if (next >= clicks.size() || render::frame_count() < clicks[next].frame) return;
+    Event e{Event::MousePos};
+    e.kind = Event::MousePos;
+    e.x = clicks[next].x;
+    e.y = clicks[next].y;
+    events.push_back(e);
+    held++;
+    if (held != 1 && held != 4) return;
+    e.kind = Event::MouseButton;
+    e.code = 0;
+    e.down = held == 1;
+    events.push_back(e);
+    if (held == 4) { held = -1; next++; }
 }
 
 // ---------------------------------------------------------------- controller
@@ -417,10 +449,27 @@ void warn(const char* fmt, ...) {
     ImGui::PopStyleColor();
     va_end(ap);
 }
+// WWHD_TEST_OVERLAY runs: two controls drawn in one frame with the same ID are logged once. Such controls share
+// their hover and focus, and a controller cannot reach the second one.
+void test_id(const char* label) {
+    static const bool on = getenv("WWHD_TEST_OVERLAY") != nullptr;
+    if (!on) return;
+    static int frame = -1;
+    static std::vector<ImGuiID> drawn, reported;
+    if (frame != ImGui::GetFrameCount()) { frame = ImGui::GetFrameCount(); drawn.clear(); }
+    const ImGuiID id = ImGui::GetItemID();
+    const auto has = [id](const std::vector<ImGuiID>& v) { return std::find(v.begin(), v.end(), id) != v.end(); };
+    if (has(drawn) && !has(reported)) {
+        reported.push_back(id);
+        LOG("[overlay] TEST FAILED: duplicate control ID \"%s\"", label);
+    }
+    drawn.push_back(id);
+}
 // a radio button that runs `set` on the main thread when chosen
 bool radio(const char* label, bool active, bool enabled = true) {
     ImGui::BeginDisabled(!enabled);
     bool clicked = ImGui::RadioButton(label, active) && !active;
+    test_id(label);
     ImGui::EndDisabled();
     return clicked;
 }
@@ -428,6 +477,7 @@ bool check(const char* label, bool value, bool* out, bool enabled = true) {
     ImGui::BeginDisabled(!enabled);
     bool v = value;
     bool changed = ImGui::Checkbox(label, &v);
+    test_id(label);
     ImGui::EndDisabled();
     *out = v;
     return changed;
@@ -447,6 +497,8 @@ void tab_saves() {
     std::string msg = ss::last_message();
     if (!msg.empty()) note("%s", msg.c_str());
     heading("Save states");
+    note("Save states are temporary: they work with this version of the game only, and an update makes them unusable. Use "
+         "the game's own save for progress you want to keep.");
     note("A save state is the whole running game, restored exactly (large, contains game data: never share it). "
          "Shift+F1..F5 save in game, F2..F5 load slots 2 to 5; slot 1 loads here (F1 opens this menu).");
     if (ImGui::BeginTable("slots", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
@@ -591,28 +643,35 @@ void tab_graphics() {
     if (check("Edge smoothing (FXAA)", render::fxaa(), &v, render::feature_available(render::kFeatureFXAA)))
         post_changed([v] { render::set_fxaa(v); });
 
+    // the three rows below share labels ("Original", "Reduced", "Off"): each has an ID scope of its own
     heading("Texture sharpness");
+    ImGui::PushID("sharpness");
     for (int s = 0; s < look::kSharpnessModes; s++) {
         if (s) ImGui::SameLine();
         if (radio(look::sharpness_name(s), look::sharpness() == s, render::feature_available(render::kFeatureLodBias)))
             post_changed([s] { look::set_sharpness(s); });
     }
+    ImGui::PopID();
     help("Finer texture detail at a distance and at an angle (Metal). Sharpest can shimmer in motion.");
 
     heading("Bloom");
+    ImGui::PushID("bloom");
     for (int b = 0; b < look::kBloomModes; b++) {
         if (b) ImGui::SameLine();
         if (radio(look::bloom_name(b), look::bloom() == b)) post_changed([b] { look::set_bloom(b); });
     }
+    ImGui::PopID();
     help("The glow around bright areas, strongest in the Twilight. Reduced halves it.");
     if (check("Show the HUD", look::hud(), &v)) post_changed([v] { look::set_hud(v); });
     help("Hearts, rupees, the buttons and the map icon. Menus and messages always show.");
 
     heading("Distant fog");
+    ImGui::PushID("fog");
     for (int f = 0; f < look::kBloomModes; f++) {
         if (f) ImGui::SameLine();
         if (radio(look::bloom_name(f), look::fog() == f)) post_changed([f] { look::set_fog(f); });
     }
+    ImGui::PopID();
     help("The haze over far land, which takes on the sky's color. Reduced halves it.");
 #ifdef WWHD_HAS_VULKAN
     heading("Presentation (Vulkan)");
@@ -1671,6 +1730,7 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
         std::lock_guard<std::mutex> lk(g_mu);
         events.swap(g_events);
     }
+    test_clicks(events);
     for (const Event& e : events) {
         switch (e.kind) {
         case Event::Key:
