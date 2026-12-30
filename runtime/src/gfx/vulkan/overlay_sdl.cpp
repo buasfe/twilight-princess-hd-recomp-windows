@@ -312,6 +312,10 @@ void set_pro_controller(bool on) {
 }
 const char* name() { return "SDL"; }
 void set_clipboard(const std::string& text) { SDL_SetClipboardText(text.c_str()); }
+void open_url(const char* url) {
+    if (SDL_OpenURL(url)) LOG("[overlay] opened %s in the default browser", url);
+    else LOG("[overlay] could not open %s: %s", url, SDL_GetError());
+}
 
 }  // namespace hostui
 #endif  // WWHD_SDL_HOST

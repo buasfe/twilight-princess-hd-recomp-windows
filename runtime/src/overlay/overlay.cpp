@@ -1464,6 +1464,12 @@ void tab_about() {
 #endif
          "L / R switch tabs on a controller. The game keeps running and sees no input while this menu is open.");
     note("Built with Dear ImGui %s (MIT License, Omar Cornut and contributors).", IMGUI_VERSION);
+    heading("Support");
+    note("This project is free and always will be. If you enjoy it, you can support its development. Support is entirely "
+         "optional and unlocks nothing.");
+    if (ImGui::Button("Support Development")) hostui::post([] { hostui::open_url("https://ko-fi.com/buasfe"); });
+    test_id("Support Development");
+    help("Opens ko-fi.com/buasfe in your web browser.");
 }
 
 void perf_window(bool menu_open) {

@@ -81,6 +81,7 @@ void set_clipboard(const std::string& text) {
     [pb clearContents];
     [pb setString:[NSString stringWithUTF8String:text.c_str()] forType:NSPasteboardTypeString];
 }
+void open_url(const char* url) { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@(url)]]; }
 void run_posted() {}
 void load_saved_options() {}
 

@@ -4,7 +4,7 @@ Windows Edition is a native Windows x86-64 Vulkan recompilation maintained by [b
 
 ## Windows setup
 
-**[Download TwilightPrincessHD-Windows-Setup-x64.zip](https://github.com/buasfe/twilight-princess-hd-recomp-windows/releases/download/v0.1.0-windows-setup.1/TwilightPrincessHD-Windows-Setup-x64.zip)**
+**[Download TwilightPrincessHD-Windows-Setup-x64.zip](https://github.com/buasfe/twilight-princess-hd-recomp-windows/releases/download/v1.0.0/TwilightPrincessHD-Windows-Setup-x64.zip)**
 
 This Windows 11 x86-64 edition requires a compatible Vulkan driver, an internet connection for the first build, and your own copy of **Twilight Princess HD for Wii U, USA Rev 2 (v81)**.
 
@@ -12,7 +12,9 @@ This Windows 11 x86-64 edition requires a compatible Vulkan driver, an internet 
 2. Choose an install folder and point Setup at your Wii U game files. An extracted folder with **code**, **content** and **meta** is the simplest input.
 3. Let Setup download and verify the compiler, then build the game locally. Open the same launcher again to play.
 
-**Updating from an earlier version:** save in the game first, extract the new ZIP into a new folder, open it and choose **Choose the earlier version's folder**. Setup reuses your game files, saves, settings and controls, so no keys or disc image are needed. If the game was installed inside the earlier release folder, they are copied and that folder stays as it is. If it was installed in a folder of its own, that installation is updated where it is after its saves and settings are copied to `save/backups`. Save states only work with the version that made them.
+**Updating from an earlier version:** save in the game first, extract the new ZIP into a new folder, open it and choose **Choose the earlier version's folder**. Setup reuses your game files, saves, settings and controls, so no keys or disc image are needed. If the game was installed inside the earlier release folder, they are copied and that folder stays as it is. If it was installed in a folder of its own, that installation is updated where it is after its saves and settings are copied to `save/backups`.
+
+**Saves carry over, save states do not.** Normal saves made inside the game (the Quest Log) from earlier versions work in v1.0.0. Save states, the snapshots in the F1 **Saves** tab, only load in the exact version that made them, so states from earlier versions and test builds do not load in v1.0.0. Before you update, load your state in the old version and save in the game.
 
 To optionally use the GameCube cinematic, choose **Title-screen cinematic** when setup finishes or hold **Shift** while opening the launcher. Select your own USA GameCube ISO and a local copy of FFmpeg. The default is the normal Wii U title screen. [Cinematic setup](docs/title-attract-movie.md)
 
@@ -54,6 +56,10 @@ Changes and known issues of each version are in the [changelog](CHANGELOG.md). H
 3. Launch with `--game` pointing at the extracted folder. Use `--save` to keep your test saves separate.
 
 Keep game files, keys, generated code, linked game executables, saves and optional media local. See the [setup packaging guide](docs/windows-setup-release.md) for the game-free build process.
+
+## Support development
+
+This project is free and always will be: no paid features, no exclusive builds, no early access. If you enjoy it and would like to support the development work, you can do so on [Ko-fi](https://ko-fi.com/buasfe). This is entirely voluntary and changes nothing about what you get. Bug reports and testing help just as much.
 
 ## Issues and credits
 

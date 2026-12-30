@@ -21,7 +21,7 @@ passed in CMake cache arguments.
 
 ~~~powershell
 $repo = (Get-Location).Path
-$version = 'v0.1.0-windows-setup.1'
+$version = 'v1.0.0'
 $llvm = $llvm.Replace([char]92, '/')
 $vk = $vk.Replace([char]92, '/')
 $build = Join-Path $repo 'build/setup-release'

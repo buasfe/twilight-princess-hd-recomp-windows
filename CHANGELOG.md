@@ -2,8 +2,12 @@
 
 ## v1.0.0
 
-Compared with `v0.1.0-windows-setup.1`. Existing saves, settings and controls carry over. Save states made by an earlier
-version do not load in this one: save in the game before you update.
+Compared with `v0.1.0-windows-setup.1`.
+
+### Before you update
+- **Normal in-game saves (the Quest Log) carry over**, as do settings and controls.
+- **Save states from earlier versions and test builds do not load.** A save state (F1, Saves) only works in the exact version
+  that made it. Load it in the old version and save in the game before you update.
 
 ### Saves and stability
 - A crash or a killed process while saving no longer empties the Quest Log. The five previous versions of a save are kept in
@@ -29,6 +33,10 @@ version do not load in this one: save in the game before you update.
 - New button artwork, drawn for this project at the screen's resolution.
 - Large white button letters no longer appear in place of items and rupees.
 - A 15% stick dead zone by default. Bindings already saved are kept.
+
+### Support
+- The Language / About tab in F1 has a Support Development button that opens the maintainer's Ko-fi page. Support is optional
+  and unlocks nothing. The project stays free.
 
 ### Known issues
 - Some distant scenery, such as the fences in Ordon Village, looks soft even at 2x resolution.
