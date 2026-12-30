@@ -1,5 +1,6 @@
 // The arithmetic behind the interface on screens of other shapes than 16:9 (runtime/src/hud_layout.h, menu_layout.h) and the
 // table of the menus' rules (menu_layout_table.cpp).
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -39,6 +40,15 @@ int main() {
             const double now = group + 30 + hud_layout::part_shift(group, x16, w);
             check(near(now, x16 + (x16 < 169 ? -half : x16 > 439 ? half : 0)), "a HUD part keeps its distance from its edge", w);
         }
+        // the lantern's gauge by each of the four buttons: the picture's middle, the game's offset for it and the gauge's middle, as
+        // recorded at 16:9; then the picture moves with the screen's edge and with its button (hud_buttons.h)
+        for (const auto& [picture, offset, gauge] : {std::array{612.15, -78.5, 609.2}, {658.0, -88.0, 657.5}, {595.35, -72.0, 595.5}, {625.5, -72.0, 635.6}})
+            for (double button : {0.0, -23.0, 23.0}) {
+                auto shown = [&](double middle) { return 304 + (middle + offset - 304) * w / 608; };  // what the game and its screen make of it
+                const double moved = half + button;
+                check(std::fabs(shown(hud_layout::gauge_middle(picture + moved, moved, offset, w)) - (gauge + moved)) < 0.5, "the gauge stays by its picture", w);
+                if (w > 1000) check(shown(picture + moved) > 304 + w / 2, "the fault: it was beyond the screen's edge", w);
+            }
         covers(strips(edge(w)), w, true, "a backdrop's strips cover the screen");
         for (const Strip& s : strips(edge(w))) check(near(std::fabs(s.p1 - s.p0), s.s1 - s.s0), "a backdrop is not stretched", w);
         for (const Plain& p : kPlain) {

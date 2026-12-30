@@ -16,4 +16,10 @@ inline double anchor(double x16, double w) {
 }
 // how far a part drawn from a group at `group` moves, when it shows at `shown16` at 16:9
 inline double part_shift(double group, double shown16, double w) { return at_16x9(group, w) - group + anchor(shown16, w); }
+// The lantern's gauge has a screen of its own. The game puts it `offset` beside the middle of the lantern's picture, where that
+// was last drawn, in the 608-unit layout, which the screen then stretches to its width: right only for the picture's own place at
+// 16:9. For a picture drawn at `middle`, `moved` from there: the middle to tell the game, so that the gauge moves as far.
+inline double gauge_middle(double middle, double moved, double offset, double w) {
+    return kMid - offset + (middle - moved + offset - kMid) * kWide / w + moved * 608 / w;
+}
 }  // namespace hud_layout

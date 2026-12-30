@@ -6,10 +6,12 @@
 // targets get as much wider or taller (gfx/metal_surfaces.mm), so the game draws the new shape and lays out its
 // HUD to its edges.
 #include "aspect.h"
+#include "hud_buttons.h"
 #include "hud_layout.h"
 #include "menu_layout.h"
 #include "menu_layout_table.h"
 #include "button_glyphs.h"
+#include "button_prompts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,9 +23,9 @@
 #include <vector>
 
 #include "interp.h"
+#include "overlay/hostui.h"
 #include "runtime.h"
 #include "ui_dump.h"
-#include "overlay/hostui.h"
 
 namespace aspect {
 constexpr int kWideW = 808;                 // l_tvSize's 16:9 width
@@ -268,6 +270,44 @@ double hud_button_shift(uint32_t pane, double w) {
     return 0;
 }
 using Saved = std::vector<std::pair<uint32_t, uint32_t>>;  // (address, word) to put back after a draw, last first
+
+// The HUD's buttons where the player's controller has them (hud_buttons.h): the button, its item, its action's name and the
+// pictures that stand there as a wolf move together. The rest (R, the D-pad) stays.
+hud_buttons::Places g_places = hud_buttons::places({hud_buttons::kEast, hud_buttons::kSouth, hud_buttons::kNorth, hud_buttons::kWest});
+void find_places() {  // before a HUD screen is drawn
+    namespace im = input_map;
+    using namespace hud_buttons;
+    const im::Mapping m = im::current();
+    const auto style = button_prompts::style(m, button_prompts::active_device().family);
+    if (style == button_prompts::Style::Original || style == button_prompts::Style::Keyboard) {
+        g_places = places({kEast, kSouth, kNorth, kWest});
+        return;
+    }
+    auto place = [&](int action) { return m.pad[action] >= im::kPadA && m.pad[action] <= im::kPadY ? Place(m.pad[action] - im::kPadA) : kElsewhere; };
+    g_places = places({place(im::kA), place(im::kB), place(im::kX), place(im::kY)});
+}
+int button_of(uint32_t pane) {  // the action a pane of the HUD belongs to (hud_buttons::Action), -1: none
+    static const std::unordered_map<uint64_t, int> panes = [] {
+        std::unordered_map<uint64_t, int> t;
+        auto add = [&](int action, std::initializer_list<const char*> names) { for (const char* n : names) t[name_key(n, strlen(n))] = action; };
+        add(hud_buttons::kA, {"do_btn_n", "abtn_n"});
+        add(hud_buttons::kB, {"atkBtn_n", "item_3_n", "b_light", "b_light2", "WolfAtk", "WolfAtk2", "bbtn_n"});
+        add(hud_buttons::kX, {"itmBtn_1", "item_1_n", "x_light", "itemBox1", "smell", "xbtn_n", "x_text_n", "fx_textn"});
+        add(hud_buttons::kY, {"itmBtn_2", "item_2_n", "j_light", "itemBox2", "WolfDig", "WolfDig2", "y_text_n", "fy_textn"});
+        return t;
+    }();
+    const auto it = panes.find(ld64(pane + 8));
+    if (it == panes.end()) return -1;
+    for (uint32_t p = parent_of(pane); p; p = parent_of(p))
+        if (ld64(p + 8) == 0x636F6E745F6EULL) return it->second;  // in the buttons' group, cont_n
+    return -1;
+}
+// how far the button that `pane` is part of has moved
+hud_buttons::Point button_moved(uint32_t pane) {
+    for (; pane; pane = parent_of(pane))
+        if (const int a = button_of(pane); a >= 0) return hud_buttons::shift(g_places, hud_buttons::Action(a));
+    return {0, 0};
+}
 using Drawn = double[2][4];  // a pane's x and y on the page, from its own (its global matrix, before the draw makes it)
 void drawn_matrix(uint32_t pane, uint32_t parent, Drawn& g) {
     const uint32_t m = parent + 0x78, l = pane + 0x48;
@@ -481,10 +521,20 @@ extern "C" void hook_02B34334(Cpu* c) {
             drawn_as(pane, g_screen = screen_of(c->r[1]));
             g_rules = g_screen == kMenu ? rules_of(pane) : nullptr;
             g_full = 0, g_moved = g_raised = 0;  // g_free: a root has no pane above it
+            if (g_screen == kHud) find_places();
             f_02B34334_orig(c);
             g_screen = outer, g_rules = rules, g_full = full, g_moved = moved, g_raised = raised;
         }
     } else {
+        if (g_screen == kHud)
+            if (const int a = button_of(pane); a >= 0) {
+                const hud_buttons::Point d = hud_buttons::shift(g_places, hud_buttons::Action(a));
+                const double sx = ldf32(parent + 0x78), sy = ldf32(parent + 0x8C);
+                if ((d.x || d.y) && sx > 0 && sy > 0) {
+                    saved.push_back({pane + 0x54, ld32(pane + 0x54)}), saved.push_back({pane + 0x64, ld32(pane + 0x64)});
+                    stf32(pane + 0x54, ldf32(pane + 0x54) + d.x / sx), stf32(pane + 0x64, ldf32(pane + 0x64) + d.y / sy);
+                }
+            }
         draw_wide(c, pane, ctx, parent, saved);
     }
     if (ui_dump::on()) ui_dump::pane(pane, ctx, c->r[1], g_screen == kHud ? "hud" : g_screen == kGamePad ? "pad" : "menu");
@@ -496,6 +546,17 @@ extern "C" void f_02A95A78_orig(Cpu* c);
 extern "C" void hook_02A95A78(Cpu* c) {  // CPaneMgr::getGlobalVtx(Vec* out, CPaneMgr*, J2DPane*, Mtx*, u8 corner, ...)
     const uint32_t out = c->r[3], sp = c->r[1], pane = c->r[5], mtx = c->r[6], lr = (uint32_t)c->lr;
     const double w = ld16(aspect::kTvSize + 4);
+    // getGlobalVtxCenter reads two corners for its caller
+    const uint32_t caller = lr == 0x02A95E3C || lr == 0x02A95E5C ? ld32(ld32(sp) + 4) : lr;
+    // drawPikari's caller (02A31098) asks for a HUD button's center and draws its glow there, in a screen of its own; an item
+    // just chosen flies to its button (02A36604). The game's answer is where the button is before it is moved.
+    if (caller == 0x02A310F8 || caller == 0x02A37190) {
+        f_02A95A78_orig(c);
+        const hud_buttons::Point d = button_moved(pane);
+        stf32(out, ldf32(out) + d.x + (w > aspect::kWideW ? hud_button_shift(pane, w) : 0));
+        stf32(out + 4, ldf32(out + 4) + d.y);
+        return;
+    }
     if (lr == 0x02A95BA8 || w <= aspect::kWideW) {  // for its parent, or not a wide screen
         const double high = ldf32(kHeight) / menu_layout::kHigh, top = ldf32(kTop);
         f_02A95A78_orig(c);
@@ -508,15 +569,6 @@ extern "C" void hook_02A95A78(Cpu* c) {  // CPaneMgr::getGlobalVtx(Vec* out, CPa
             const double y = ldf32(out - 8);  // the first corner's, already changed
             stf32(out + 4, y + (ldf32(out + 4) - (y / high + top)) / high);
         }
-        return;
-    }
-    // getGlobalVtxCenter reads two corners for its caller
-    const uint32_t caller = lr == 0x02A95E3C || lr == 0x02A95E5C ? ld32(ld32(sp) + 4) : lr;
-    // drawPikari's caller (02A31098) asks for a HUD button's center and draws its glow there, in a screen of its own.
-    // The game's answer is where the button is before draw_wide moves it.
-    if (caller == 0x02A310F8) {
-        f_02A95A78_orig(c);
-        stf32(out, ldf32(out) + hud_button_shift(pane, w));
         return;
     }
     uint32_t root = pane;
@@ -567,6 +619,14 @@ extern "C" void hook_02B34120(Cpu* c) {
     const double w = ld16(aspect::kTvSize + 4);
     const bool narrowed = lr == 0x02B014E0 || lr == 0x02B014F8 || (lr >= 0x02B00F6C && lr <= 0x02B00FA8 && c->r[24] == 72);
     f_02B34120_orig(c);
+    const double x = (ldf32(pane + 0x18) + ldf32(pane + 0x20)) / 2, y = (ldf32(pane + 0x1C) + ldf32(pane + 0x24)) / 2;
+    const double middle = ldf32(pane + 0x78) * x + ldf32(pane + 0x7C) * y + ldf32(pane + 0x84);
+    if (lr >= 0x02A3621C && lr < 0x02A36604 && c->r[27] < 4) {  // the HUD's gauge for the lantern in slot r27 (hud_layout.h)
+        const double moved = button_moved(pane).x + (w > aspect::kWideW ? hud_layout::anchor(500, w) : 0);  // the buttons are at the right
+        const double offset = ldf32(0x10099DE8) + ldf32(0x10099DEC + 4 * c->r[27]);
+        stf32(out, ldf32(out) + hud_layout::gauge_middle(middle, moved, offset, std::max<double>(w, aspect::kWideW)) - middle);
+        return;
+    }
     if (w <= aspect::kWideW) return;
     if (lr == 0x029BFA74) {
         uint32_t top = pane;
@@ -575,8 +635,6 @@ extern "C" void hook_02B34120(Cpu* c) {
         return;
     }
     if (!narrowed) return;
-    const double x = (ldf32(pane + 0x18) + ldf32(pane + 0x20)) / 2, y = (ldf32(pane + 0x1C) + ldf32(pane + 0x24)) / 2;
-    const double middle = ldf32(pane + 0x78) * x + ldf32(pane + 0x7C) * y + ldf32(pane + 0x84);
     stf32(out, ldf32(out) + (middle - 304) * (w / aspect::kWideW - 1));
 }
 
@@ -586,9 +644,15 @@ extern "C" void hook_02B34120(Cpu* c) {
 extern "C" void f_02B38B94_orig(Cpu* c);
 extern "C" void hook_02B38B94(Cpu* c) {
     const double extra = (ld16(aspect::kTvSize + 4) - aspect::kWideW) / 2.0;
-    if (c->lr >= 0x02A31300 && c->lr < 0x02A314B4 && extra > 0.5) {
-        const double x16 = 304 + (c->f[1].ps0 - 304) * 608 / aspect::kWideW;  // in the layout's units
-        c->f[1].ps0 += x16 > 438.67 ? extra : x16 < 169.33 ? -extra : 0;  // the right or left third, as draw_wide's anchor
+    if (c->lr >= 0x02A31300 && c->lr < 0x02A314B4) {
+        if (extra > 0.5) {
+            const double x16 = 304 + (c->f[1].ps0 - 304) * 608 / aspect::kWideW;  // in the layout's units
+            c->f[1].ps0 += x16 > 438.67 ? extra : x16 < 169.33 ? -extra : 0;  // the right or left third, as draw_wide's anchor
+        }
+        // the item's pane manager, as the caller finds it: r23 is the slot, r27 the meter
+        const uint32_t slot = c->r[23], item = slot < 4 ? ld32(slot == 3 ? c->r[27] + 0x39C : c->r[27] + 0x3A0 + 4 * slot) : 0;
+        const hud_buttons::Point d = item ? button_moved(ld32(item)) : hud_buttons::Point{0, 0};
+        c->f[1].ps0 += d.x, c->f[2].ps0 += d.y;
     }
     f_02B38B94_orig(c);
 }
