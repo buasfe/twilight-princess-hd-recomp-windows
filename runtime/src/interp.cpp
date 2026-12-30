@@ -27,6 +27,8 @@
 #include "amiibo.h"
 #include "aspect.h"
 #include "gx2/gx2.h"
+#include "effect_blend.h"
+#include "light_blend.h"
 #include "held_animation.h"
 #include "interp.h"
 #include "title_movie.h"
@@ -246,10 +248,13 @@ ReinPose g_reins;
 // (next node +0x04)
 struct PtclPrev {
     uint64_t pass = 0;
-    int16_t age = 0;
-    uint32_t p[3] = {};
+    int16_t age = 0, turn = 0;
+    uint8_t alpha = 0;
+    uint32_t p[3] = {}, size[2] = {};
 };
 std::unordered_map<uint32_t, PtclPrev> g_ptcls;
+struct OncePrev { uint64_t pass = 0; uint32_t res = 0; std::vector<PtclPrev> of; };  // an emitter's particles of one step
+std::unordered_map<uint32_t, OncePrev> g_once;
 struct PanePrev {
     uint64_t pass = 0;
     uint32_t m[12] = {};
@@ -502,6 +507,44 @@ extern "C" void hook_02B58040(Cpu* c) {
     for (uint32_t i = 0; i < n; i++) st32(anms[i] + 4, saved[i]);
 }
 
+// dKy_setLight for a model (environment, model data, its light data): the light goes from step to step as the model does
+// (light_blend.h). The game's own values are back in place afterwards.
+namespace interp {
+namespace {
+struct LightRecord { uint64_t at = 0; ModelLight light; };
+std::unordered_map<uint32_t, LightRecord> g_model_lights;  // by the light data's address, at the end of the last step
+}  // namespace
+}  // namespace interp
+extern "C" void f_02981728_orig(Cpu* c);
+extern "C" void hook_02981728(Cpu* c) {
+    using namespace interp;
+    const uint32_t data = c->r[5];
+    // (light data not marked 124 is worked out again inside the call)
+    if (!g_on || !g_n || data < 0x10000000 || data >= mem::kMem2End - 0x400 || ld8(data + 0x383) != 124) {
+        f_02981728_orig(c);
+        return;
+    }
+    ModelLight now;
+    for (int k = 0; k < kModelLightWords; k++) now.w[k] = ld32(data + model_light_offset(k));
+    if (record_pass()) {
+        if (g_model_lights.size() > 4096) g_model_lights.clear();  // other places' models
+        g_model_lights[data] = {g_records, now};
+        f_02981728_orig(c);
+        return;
+    }
+    const auto it = g_model_lights.find(data);
+    if (it == g_model_lights.end() || it->second.at + 1 != g_records) {
+        f_02981728_orig(c);
+        return;
+    }
+    const ModelLight shown = mix_lights(it->second.light, now, pass_t());
+    for (int k = 0; k < kModelLightWords; k++)
+        if (shown.w[k] != now.w[k]) st32(data + model_light_offset(k), shown.w[k]);
+    f_02981728_orig(c);
+    for (int k = 0; k < kModelLightWords; k++)
+        if (shown.w[k] != now.w[k] && ld32(data + model_light_offset(k)) == shown.w[k]) st32(data + model_light_offset(k), now.w[k]);
+}
+
 // JPAEmitterManager::draw(manager, draw info, group), from the painter at the start of a pass. Particles move only
 // in the particle calc of a logic pass, after its painter: so the logic pass records them as they are, and the
 // hold passes after it draw each one between that and the new step, as models are shown (a pass after their
@@ -509,36 +552,202 @@ extern "C" void hook_02B58040(Cpu* c) {
 // apart (JSULink: emitter +0x00, next +0x0C); an emitter's particles and child particles: JPALists at +0xC8 and
 // +0xD4 (first node +0x00).
 extern "C" void f_02B17008_orig(Cpu* c);
+// debug: WWHD_TEST_PARTICLES=1 writes the particles each group draws to particles.tsv: logic step, pass, group, emitter,
+// resource, list, particle, age, position, then the particle's words
+static void trace_particles(uint32_t groups, uint32_t group) {
+    using namespace interp;
+    static std::FILE* const f = getenv("WWHD_TEST_PARTICLES") ? std::fopen("particles.tsv", "w") : nullptr;
+    if (!f) return;
+    for (uint32_t l = ld32(groups + group * 0xC); l; l = ld32(l + 0xC))
+        for (uint32_t o : {0xC8u, 0xD4u})
+            for (uint32_t node = ld32(ld32(l) + o); node; node = ld32(node + 4)) {
+                const uint32_t pt = node + 8;
+                std::fprintf(f, "%llu\t%d\t%u\t%08X\t%08X\t%X\t%08X\t%d\t%.2f\t%.2f\t%.2f", (unsigned long long)logic_steps(), g_phase,
+                             group, ld32(l), ld32(ld32(l) + 0xE8), o, pt, int16_t(ld16(pt + 0x80)), ldf32(pt), ldf32(pt + 4), ldf32(pt + 8));
+                for (uint32_t i = 12; i < 0x98; i += 4) std::fprintf(f, "\t%08X", ld32(pt + i));
+                std::fputc('\n', f);
+            }
+}
+// Also blended: size (f32 +0x60, +0x64), turn (s16 +0x88) and opacity (u8 +0x96). A particle that lives for one step (lifetime
+// s16 +0x82) is a new one every step: the lantern's halo jumped to its flame 30 times a second while Link ran (effect_blend.h).
+static void write_ptcl(uint32_t pt, const interp::PtclPrev& p) {
+    memcpy(mem::ptr(pt), p.p, 12);
+    st32(pt + 0x60, p.size[0]), st32(pt + 0x64, p.size[1]);
+    st16(pt + 0x88, uint16_t(p.turn));
+    st8(pt + 0x96, p.alpha);
+}
 extern "C" void hook_02B17008(Cpu* c) {
     using namespace interp;
+    trace_particles(ld32(c->r[3]), c->r[5] & 0xFF);
     if (!g_on) return f_02B17008_orig(c);
     const bool rec = !g_hold;  // the painter runs before the pass's particle calc: a logic pass shows the step before
     const float t = float(g_phase) / float(g_n + 1);
     std::vector<std::pair<uint32_t, PtclPrev>> put_back;
+    auto blend = [&](uint32_t pt, const PtclPrev& a, const PtclPrev& cur, bool turn) {
+        float far = 0;
+        for (int i = 0; i < 3; i++) far += std::fabs(bf(a.p[i]) - bf(cur.p[i]));
+        if (!mixable(0, far)) return;
+        put_back.push_back({pt, cur});
+        PtclPrev m = cur;
+        for (int i = 0; i < 3; i++) m.p[i] = fb(mix(bf(a.p[i]), bf(cur.p[i]), t));
+        for (int i = 0; i < 2; i++)
+            if (mixable(u32_as_f32(a.size[i]), u32_as_f32(cur.size[i]))) m.size[i] = f32_as_u32(mix(u32_as_f32(a.size[i]), u32_as_f32(cur.size[i]), t));
+        if (turn) m.turn = mix_angle(a.turn, cur.turn, t);
+        m.alpha = mix_alpha(a.alpha, cur.alpha, t);
+        write_ptcl(pt, m);
+    };
+    static std::vector<std::pair<uint32_t, PtclPrev>> once;  // this list's particles of one step
     for (uint32_t l = ld32(ld32(c->r[3]) + (c->r[5] & 0xFF) * 0xC); l; l = ld32(l + 0xC))
-        for (uint32_t list : {ld32(l) + 0xC8, ld32(l) + 0xD4})
+        for (uint32_t list : {ld32(l) + 0xC8, ld32(l) + 0xD4}) {
+            once.clear();
             for (uint32_t node = ld32(list); node; node = ld32(node + 4)) {
                 const uint32_t pt = node + 8;
                 PtclPrev cur;
+                cur.pass = g_records;
                 cur.age = (int16_t)ld16(pt + 0x80);
                 read_words(pt, 3, cur.p);
+                cur.size[0] = ld32(pt + 0x60), cur.size[1] = ld32(pt + 0x64);
+                cur.turn = (int16_t)ld16(pt + 0x88);
+                cur.alpha = ld8(pt + 0x96);
+                if (OneStep::is(cur.age, (int16_t)ld16(pt + 0x82))) {
+                    once.push_back({pt, cur});
+                    continue;
+                }
                 if (rec) {
-                    cur.pass = g_records;
                     g_ptcls[pt] = cur;
                     continue;
                 }
                 const auto it = g_ptcls.find(pt);
                 if (it == g_ptcls.end() || it->second.pass != g_records || it->second.age + 1 != cur.age) continue;
-                const uint32_t* a = it->second.p;
-                if (std::fabs(bf(a[0]) - bf(cur.p[0])) + std::fabs(bf(a[1]) - bf(cur.p[1])) + std::fabs(bf(a[2]) - bf(cur.p[2])) > 300)
-                    continue;
-                put_back.push_back({pt, cur});
-                uint32_t* g = (uint32_t*)mem::ptr(pt);
-                for (int i = 0; i < 3; i++) g[i] = fb(lerp(bf(a[i]), bf(cur.p[i]), t));
+                blend(pt, it->second, cur, true);
             }
+            if (once.empty()) continue;
+            OncePrev& p = g_once[list];
+            if (rec) {
+                p.pass = g_records, p.res = ld32(ld32(l) + 0xE8);
+                p.of.clear();
+                for (const auto& [pt, cur] : once) p.of.push_back(cur);
+            } else if (p.pass == g_records && p.res == ld32(ld32(l) + 0xE8) && OneStep::same(uint32_t(p.of.size()), uint32_t(once.size()))) {
+                for (size_t i = 0; i < once.size(); i++) blend(once[i].first, p.of[i], once[i].second, false);
+            }
+        }
     f_02B17008_orig(c);
-    for (auto& [pt, cur] : put_back) memcpy(mem::ptr(pt), cur.p, 12);
+    for (auto& [pt, cur] : put_back) write_ptcl(pt, cur);
 }
+
+// The sky and weather packets draw their own arrays, which the environment's execute moves: rain, snow, the floating squares
+// of the Twilight (dKyr_drawHousi), cloud shadows, clouds and the evil fog. All moved at 30 Hz. Drawn by the painter, so blended as the
+// particles are. An element: status u8 +0x00 (0 unused), base +0x04, position +0x10 (or, for clouds, only +0x04), and the
+// other values listed. Each draw also advances counters of its own (0x10122D28..6C).
+namespace interp {
+namespace {
+struct Packet {
+    uint32_t draw, env, first, stride, count;  // *(0x101648D0 + env) + first
+    uint32_t place[2];                         // vectors that add up to where it is (0: none)
+    std::array<uint32_t, 5> more;              // other floats
+    std::array<uint32_t, 2> counters;          // floats at 0x10120000 +
+    std::array<uint32_t, 2> ints;              // whole words the draw advances
+    // the step before
+    std::vector<uint32_t> was;
+    uint32_t at = 0;
+    uint64_t pass = 0;
+    DrawCounter c[2];
+    uint32_t before[2] = {}, after[2] = {};
+};
+Packet g_packets[] = {
+    {0x0298C3D0, 0xE80, 0x18, 0x38, 250, {0x04, 0x10}, {0x28}, {}, {}, {}, 0, 0, {}},                         // rain
+    {0x0298D784, 0xEAC, 0x20, 0x50, 300, {0x04, 0x10}, {0x28, 0x2C, 0x40}, {0x2D58}, {}, {}, 0, 0, {}},       // floating squares
+    {0x0298F23C, 0xE90, 0x14, 0x38, 500, {0x04, 0x10}, {0x2C, 0x30}, {0x2D28, 0x2D2C}, {}, {}, 0, 0, {}},     // snow
+    {0x0299047C, 0, 0, 0, 0, {}, {}, {0x2D30}, {0x2D34}, {}, 0, 0, {}},                                       // stars
+    {0x0299178C, 0xEBC, 0x18, 0x38, 1, {0x04, 0x10}, {0x30, 0x34}, {0x2D5C}, {}, {}, 0, 0, {}},               // cloud shadows
+    {0x02992520, 0xECC, 0x20, 0x2C, 100, {0x04, 0}, {0x1C, 0x20, 0x24}, {0x2D60}, {}, {}, 0, 0, {}},          // clouds
+    {0x02994DD0, 0, 0, 0, 0, {}, {}, {0x2D64}, {}, {}, 0, 0, {}},                                             // smell
+    {0x02996BE0, 0x1054, 0x1C, 0x44, 2000, {0x04, 0x10}, {0x24, 0x2C, 0x30, 0x34, 0x38}, {0x2D68}, {}, {}, 0, 0, {}},  // evil fog
+    {0x02997968, 0x1054, 0x1C, 0x44, 2000, {0x04, 0x10}, {0x24, 0x2C, 0x30, 0x34, 0x38}, {0x2D6C}, {}, {}, 0, 0, {}},
+    {0x0298AFBC, 0, 0, 0, 0, {}, {}, {}, {0x2D54}, {}, 0, 0, {}},                                             // lens flare
+};
+constexpr uint32_t kEnv = 0x101648D0, kDrawStatics = 0x10120000;
+}  // namespace
+}  // namespace interp
+static void draw_packet(Cpu* c, void (*orig)(Cpu*), uint32_t draw) {
+    using namespace interp;
+    Packet& p = *std::find_if(std::begin(g_packets), std::end(g_packets), [&](const Packet& q) { return q.draw == draw; });
+    if (!g_on || !g_n) {
+        p.pass = 0, p.c[0] = p.c[1] = {};
+        return orig(c);
+    }
+    const uint32_t packet = p.env ? ld32(kEnv + p.env) : 0, at = packet ? packet + p.first : 0;
+    const uint32_t words = p.stride / 4 * p.count;
+    if (!g_hold) {
+        float from[2];
+        for (int i = 0; i < 2; i++) from[i] = p.counters[i] ? float(ldf32(kDrawStatics + p.counters[i])) : 0;
+        for (int i = 0; i < 2; i++) p.before[i] = p.ints[i] ? ld32(kDrawStatics + p.ints[i]) : 0;
+        p.at = at, p.pass = g_records;
+        if (at) p.was.resize(words), read_words(at, words, p.was.data());
+        orig(c);
+        for (int i = 0; i < 2; i++) {
+            if (p.counters[i]) p.c[i].logic(from[i], float(ldf32(kDrawStatics + p.counters[i])));
+            if (p.ints[i]) p.after[i] = ld32(kDrawStatics + p.ints[i]);
+        }
+        return;
+    }
+    const bool known = p.pass == g_records;
+    uint32_t kept[4] = {};
+    for (int i = 0; i < 2; i++) {
+        if (const uint32_t a = p.counters[i]) kept[i] = ld32(kDrawStatics + a), stf32(kDrawStatics + a, p.c[i].hold(ldf32(kDrawStatics + a), g_phase, g_n));
+        if (const uint32_t a = p.ints[i]) {
+            kept[2 + i] = ld32(kDrawStatics + a);
+            if (known && kept[2 + i] == p.after[i]) st32(kDrawStatics + a, p.before[i]);
+        }
+    }
+    static std::vector<uint32_t> now;
+    bool changed = false;
+    if (known && at && at == p.at) {
+        now.resize(words);
+        read_words(at, words, now.data());
+        const float t = float(g_phase) / float(g_n + 1);
+        for (uint32_t e = 0; e < p.count; e++) {
+            const uint32_t *a = p.was.data() + e * p.stride / 4, *b = now.data() + e * p.stride / 4;
+            const uint8_t status = *(const uint8_t*)b;
+            if (!status || status != *(const uint8_t*)a) continue;
+            float far = 0;
+            for (int i = 0; i < 3; i++) {
+                float d = 0;
+                for (uint32_t v : p.place)
+                    if (v) d += bf(b[v / 4 + i]) - bf(a[v / 4 + i]);
+                far += std::fabs(d);
+            }
+            if (!mixable(0, far)) continue;
+            uint32_t* g = (uint32_t*)mem::ptr(at + e * p.stride);
+            auto word = [&](uint32_t w) {
+                if (a[w] != b[w] && std::isfinite(bf(a[w])) && std::isfinite(bf(b[w]))) g[w] = fb(mix(bf(a[w]), bf(b[w]), t)), changed = true;
+            };
+            for (uint32_t v : p.place)
+                for (uint32_t i = 0; v && i < 3; i++) word(v / 4 + i);
+            for (uint32_t v : p.more)
+                if (v && mixable(bf(a[v / 4]), bf(b[v / 4]))) word(v / 4);
+        }
+    }
+    orig(c);
+    if (changed) memcpy(mem::ptr(at), now.data(), words * 4);
+    for (int i = 0; i < 2; i++) {
+        if (p.counters[i]) st32(kDrawStatics + p.counters[i], kept[i]);
+        if (p.ints[i]) st32(kDrawStatics + p.ints[i], kept[2 + i]);
+    }
+}
+#define DRAW_PACKET(a)                \
+    extern "C" void f_##a##_orig(Cpu* c); \
+    extern "C" void hook_##a(Cpu* c) { draw_packet(c, f_##a##_orig, 0x##a); }
+DRAW_PACKET(0298C3D0)
+DRAW_PACKET(0298D784)
+DRAW_PACKET(0298F23C)
+DRAW_PACKET(0299047C)
+DRAW_PACKET(0299178C)
+DRAW_PACKET(02992520)
+DRAW_PACKET(02994DD0)
+DRAW_PACKET(02996BE0)
+DRAW_PACKET(02997968)
+DRAW_PACKET(0298AFBC)
 
 // J2DPane::draw (aspect.cpp's hook), from the painter like particles: 2D animation runs in execute, after the
 // painter, so a pane's own matrix (+0x48) and alpha (+0xAA) are the step before on a logic pass, which records them,
@@ -773,6 +982,8 @@ extern "C" void site_02AF0EDC(Cpu* c) {
     if (g_hold) return;
     if (g_panes.size() > 16384) g_panes.clear();
     if (g_anms.size() > 16384) g_anms.clear();
+    if (g_ptcls.size() > 65536) g_ptcls.clear();
+    if (g_once.size() > 4096) g_once.clear();
     ss::service(c);
     warp::service(c);
     amiibo::service();

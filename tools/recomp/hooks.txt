@@ -61,3 +61,14 @@
 0202BA48  # daAlink_c::setWaterInAnmRate: faster climbing (each step's rate)
 0204D094  # daAlink_c::procFrontRollInit: faster rolls (Link's speed)
 0203ABD0  # daAlink_c::checkCutLargeTurnState: great spin
+0298C3D0  # dKyr_drawRain
+0298D784  # dKyr_drawHousi: the floating squares of the Twilight
+0298F23C  # dKyr_drawSnow
+0299047C  # dKyr_drawStar
+0299178C  # drawCloudShadow
+02992520  # drawVrkumo: clouds
+02994DD0  # dKyr_odour_draw
+02996BE0  # dKyr_evil_draw
+02997968  # dKyr_evil_draw2
+0298AFBC  # dKyr_drawLenzflare
+02981728  # dKy: a model's light, before it is drawn
