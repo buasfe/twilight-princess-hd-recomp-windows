@@ -67,6 +67,17 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 10; i++) put(i, 3, {i < 6 ? Shape::Round : Shape::Key, Mark::Text, o[i]}, .9f);
         if (std::FILE* f = std::fopen(argv[1], "wb")) std::fwrite(sheet.data(), 1, sheet.size(), f), std::fclose(f);
     }
+    {   // THE FAULT: "Confirm" beside A covered the A. A name starts at the button's edge or beyond it, and ends on the screen.
+        using namespace hud_buttons;
+        for (const Places& at : {places({kEast, kSouth, kNorth, kWest}), places({kSouth, kEast, kWest, kNorth}), places({kWest, kNorth, kSouth, kEast})})
+            for (Action act : {kA, kB})
+                for (int n = 1; n <= 16; n++) {
+                    const double starts = kAt[at[act]].x + (act == kA ? 4.4 : 6.4), d = label_shift(at, act, n);
+                    CHECK(d >= 0 && (d == 0 || starts + d + n * 5.9 <= 706.01));
+                    if (n <= 7) CHECK(starts + d >= kAt[at[act]].x + 13.5);
+                }
+        CHECK(label_shift(places({kEast, kSouth, kNorth, kWest}), kX, 5) == 0 && label_shift(places({kEast, kSouth, kNorth, kWest}), kA, 12) == 0);
+    }
     if (!g_failed) std::printf("hud buttons: all checks passed\n");
     return g_failed != 0;
 }

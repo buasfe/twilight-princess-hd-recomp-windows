@@ -274,11 +274,13 @@ using Saved = std::vector<std::pair<uint32_t, uint32_t>>;  // (address, word) to
 // The HUD's buttons where the player's controller has them (hud_buttons.h): the button, its item, its action's name and the
 // pictures that stand there as a wolf move together. The rest (R, the D-pad) stays.
 hud_buttons::Places g_places = hud_buttons::places({hud_buttons::kEast, hud_buttons::kSouth, hud_buttons::kNorth, hud_buttons::kWest});
+bool g_own_buttons = false;  // the pictures are ours, not the game's
 void find_places() {  // before a HUD screen is drawn
     namespace im = input_map;
     using namespace hud_buttons;
     const im::Mapping m = im::current();
     const auto style = button_prompts::style(m, button_prompts::active_device().family);
+    g_own_buttons = style != button_prompts::Style::Original;
     if (style == button_prompts::Style::Original || style == button_prompts::Style::Keyboard) {
         g_places = places({kEast, kSouth, kNorth, kWest});
         return;
@@ -301,6 +303,24 @@ int button_of(uint32_t pane) {  // the action a pane of the HUD belongs to (hud_
     for (uint32_t p = parent_of(pane); p; p = parent_of(p))
         if (ld64(p + 8) == 0x636F6E745F6EULL) return it->second;  // in the buttons' group, cont_n
     return -1;
+}
+// the longest line, in letters, of the action's name shown in abtn_n or bbtn_n (0: none)
+int label_letters(uint32_t pane) {
+    int longest = 0;
+    for (uint32_t g = ld32(pane + 0xD4); g; g = ld32(g + 0xC)) {
+        const uint32_t group = ld32(g);
+        if (!ld8(group + 0xA8)) continue;
+        for (uint32_t l = ld32(group + 0xD4); l; l = ld32(l + 0xC)) {
+            const uint32_t box = ld32(l), text = ld32(box + 4) >> 8 == 0x544258 ? ld32(box + 0x11C) : 0;
+            for (int i = 0, n = 0; text && i < 256; i++) {
+                const uint8_t ch = ld8(text + i);
+                if (!ch) break;
+                if (ch == '\n') n = 0;
+                else if ((ch & 0xC0) != 0x80) longest = std::max(longest, ++n);
+            }
+        }
+    }
+    return longest;
 }
 // how far the button that `pane` is part of has moved
 hud_buttons::Point button_moved(uint32_t pane) {
@@ -534,7 +554,10 @@ extern "C" void hook_02B34334(Cpu* c) {
     } else {
         if (g_screen == kHud)
             if (const int a = button_of(pane); a >= 0) {
-                const hud_buttons::Point d = hud_buttons::shift(g_places, hud_buttons::Action(a));
+                hud_buttons::Point d = hud_buttons::shift(g_places, hud_buttons::Action(a));
+                static const uint64_t names[] = {name_key("abtn_n", 6), name_key("bbtn_n", 6)};
+                if (g_own_buttons && a <= hud_buttons::kB && ld64(pane + 8) == names[a])
+                    if (const int n = label_letters(pane)) d.x += hud_buttons::label_shift(g_places, hud_buttons::Action(a), n);
                 const double sx = ldf32(parent + 0x78), sy = ldf32(parent + 0x8C);
                 if ((d.x || d.y) && sx > 0 && sy > 0) {
                     saved.push_back({pane + 0x54, ld32(pane + 0x54)}), saved.push_back({pane + 0x64, ld32(pane + 0x64)});

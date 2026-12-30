@@ -29,4 +29,12 @@ constexpr Places places(Places of) {
 constexpr Point shift(const Places& at, Action a) {
     return {kAt[at[a]].x - kAt[kNative[a]].x, kAt[at[a]].y - kAt[kNative[a]].y};
 }
+// The action names of A and B begin inside the button (4.4 and 6.4 units right of its middle; the button is 13.5 to its edge) and
+// cover its letter. They move clear of it, as far as the longest line (its letters) leaves room before the screen's edge.
+constexpr double label_shift(const Places& at, Action a, int letters) {
+    if (a != kA && a != kB) return 0;
+    constexpr double kEdge = 706, kLetter = 5.9;  // "Confirm" is 40 units wide
+    const double left = kAt[at[a]].x + (a == kA ? 4.4 : 6.4), want = a == kA ? 10 : 8, room = kEdge - left - letters * kLetter;
+    return room < 0 ? 0 : room < want ? room : want;
+}
 }  // namespace hud_buttons
