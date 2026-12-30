@@ -4,6 +4,7 @@
 #include "Cafe/HW/Latte/ISA/LatteReg.h"
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "backend.h"
+#include "button_glyphs.h"
 #include "buffer_cache.h"
 #include "render_prof.h"
 #include "runtime.h"
@@ -12,8 +13,8 @@
 #include "vertex_formats.h"
 #include "uniform_snapshot.h"
 #include "index_conversion.h"
-#include "vertex_history.h"
 #include "look.h"
+#include "vertex_history.h"
 #include "vertex_snapshot_history.h"
 #include <algorithm>
 #include <array>
@@ -1015,8 +1016,8 @@ struct SamplerMemo {
   VkDevice device = VK_NULL_HANDLE;
   std::array<uint32_t, 3> words{};
   bool compare = false, integer = false, forceAniso = false;
-  VkSampler value = VK_NULL_HANDLE;
   float sharper = 0;
+  VkSampler value = VK_NULL_HANDLE;
   bool matches(VkDevice nextDevice, const uint32_t* nextWords,
                bool nextCompare, bool nextInteger, bool nextForceAniso) const {
     return value && device == nextDevice && compare == nextCompare &&
@@ -1038,9 +1039,9 @@ VkSampler sampler(const uint32_t *words, bool compare, bool integer, bool allowA
     return e && !std::strcmp(e, "1");
   }();
   const bool forceAniso = allowAniso && aniso_enabled();
-  const bool stats = preparation_stats_enabled();
   // F1's texture sharpness, for the same textures: the game's own, with mip levels
   const float sharper = allowAniso && R.samplerMipLodBias ? look::lod_bias() : 0.f;
+  const bool stats = preparation_stats_enabled();
   if (stats) ++R.cpuPreparation.samplerRequests;
   if (memo && samplerMemo.matches(R.device, words, compare, integer, forceAniso) && samplerMemo.sharper == sharper) {
     if (stats) ++R.cpuPreparation.samplerMemoHits;
@@ -1055,8 +1056,8 @@ VkSampler sampler(const uint32_t *words, bool compare, bool integer, bool allowA
   key.push_back(compare);
   key.push_back(integer);
   key.push_back(forceAniso);
-  static std::unordered_map<std::string, VkSampler> cache;
   key.append(reinterpret_cast<const char *>(&sharper), sizeof sharper);
+  static std::unordered_map<std::string, VkSampler> cache;
   if (auto it = cache.find(key); it != cache.end())
     return remember(it->second);
   LATTE_SQ_TEX_SAMPLER_WORD0_0 w;
@@ -1686,8 +1687,12 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
     int binding = m.textureUnitToBindingPoint[unit];
     if (binding < 0)
       continue;
-    auto *s = sampled_texture(r + texbase + unit * 7,
-                              sh->dec->textureUsesDepthCompare[unit]);
+    // a button's picture: the player's own controller's in its place (button_glyphs.h)
+    std::array<uint32_t, 7> ownPicture;
+    const uint32_t *words = r + texbase + unit * 7;
+    if (!sh->vertex && !sh->dec->textureUsesDepthCompare[unit])
+      words = button_glyphs::texture_words(words, ownPicture);
+    auto *s = sampled_texture(words, sh->dec->textureUsesDepthCompare[unit]);
     if (!s)
       throw std::runtime_error("missing sampled texture");
     upload_surface(s);
@@ -1701,8 +1706,8 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
       if (color && s->image == color->image)
         aliases = true;
     VkImageView sampledView =
-        aliases ? feedback_view(s, r + texbase + unit * 7, sh->vertex, unit, feedbackProbe)
-                : sampled_texture_view(s, r + texbase + unit * 7);
+        aliases ? feedback_view(s, words, sh->vertex, unit, feedbackProbe)
+                : sampled_texture_view(s, words);
     if (!aliases)
       transition_image(s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |

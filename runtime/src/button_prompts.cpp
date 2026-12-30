@@ -33,6 +33,7 @@ Style style(const input_map::Mapping& m, Family f) {
     case P::kXbox:return Style::Xbox;
     case P::kPlayStation:return Style::PlayStation;
     case P::kKeyboard:return Style::Keyboard;
+    case P::kNintendo:return Style::Nintendo;
     default:break;
     }
     switch(f){case Family::Xbox:return Style::Xbox;case Family::PlayStation:return Style::PlayStation;

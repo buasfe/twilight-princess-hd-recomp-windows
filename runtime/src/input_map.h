@@ -52,7 +52,7 @@ int key_from_id(const std::string& id);  // kNoKey if unknown
 const char* reserved_key(int code);
 
 struct Mapping {
-    enum class Prompts : uint8_t { kAuto, kOriginal, kXbox, kPlayStation, kKeyboard };
+    enum class Prompts : uint8_t { kAuto, kOriginal, kXbox, kPlayStation, kKeyboard, kNintendo };
     std::array<std::array<int, kKeysPerAction>, kActionCount> keys;  // kNoKey = empty slot
     std::array<int, kActionCount> pad;                                // kPadNone = unbound
     float deadzone = 0.15f;         // radial dead zone for controller sticks, 0..0.9 (a resting stick is never exactly 0)

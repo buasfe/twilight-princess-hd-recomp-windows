@@ -21,7 +21,8 @@ int main(){
     m.prompts=Mapping::Prompts::kKeyboard;m.keys[kA]={kNoKey,key_from_id("Space")};
     assert(resolve(m,Family::Xbox,kA).caption=="Space");
     m.keys[kA]={kNoKey,kNoKey};assert(resolve(m,Family::Xbox,kA).caption=="None");
-    for(int p=0;p<5;++p){m.prompts=Mapping::Prompts(p);Mapping loaded;assert(from_json(to_json(m),loaded));assert(loaded==m);}
+    m.prompts=Mapping::Prompts::kNintendo;assert(style(m,Family::Xbox)==Style::Nintendo&&resolve(m,Family::Xbox,kA).style==Style::Nintendo);
+    for(int p=0;p<6;++p){m.prompts=Mapping::Prompts(p);Mapping loaded;assert(from_json(to_json(m),loaded));assert(loaded==m);}
     Mapping old;assert(from_json("{\"options\":{\"stick_deadzone\":0.15}}",old));
     assert(old.prompts==Mapping::Prompts::kAuto&&old.pad==bindings&&old.deadzone==0.15f);
     Tracker t;t.add({9,Family::Xbox,true,"Virtual Xbox"});assert(t.active()->id==9);
