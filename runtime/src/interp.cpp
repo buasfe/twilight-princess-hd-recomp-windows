@@ -508,41 +508,76 @@ extern "C" void hook_02B58040(Cpu* c) {
 }
 
 // dKy_setLight for a model (environment, model data, its light data): the light goes from step to step as the model does
-// (light_blend.h). The game's own values are back in place afterwards.
+// (light_blend.h). Its last part, dKy's light from the effects near the model, is worked out inside, and then all seven are
+// complete and are blended there. The model's materials are given pointers to them, and the painter reads them at the start of
+// the next pass: so, like a skinned model's matrices, they stay blended until then (restore_lights).
 namespace interp {
 namespace {
-struct LightRecord { uint64_t at = 0; ModelLight light; };
-std::unordered_map<uint32_t, LightRecord> g_model_lights;  // by the light data's address, at the end of the last step
+struct LightRecord {
+    uint64_t at = 0;       // the record pass that recorded it
+    ModelLight light;      // at the end of the last step, and the view it was worked out under
+    LightView view;
+    uint64_t held = ~0ull;  // the pass that left it blended
+    ModelLight own, shown;  // that pass's: the game's values, and what was put in their place
+};
+std::unordered_map<uint32_t, LightRecord> g_model_lights;  // by the light data's address
+std::vector<uint32_t> g_held_lights;                       // light data left blended
+uint32_t g_lighting = 0;                                   // the light data dKy_setLight is at work with
+constexpr uint32_t kViewMatrix = 0x101961FC;               // j3dSys's, this picture's
+
+void put_back(uint32_t data, const LightRecord& r) {
+    for (int k = 0; k < kModelLightWords; k++) {
+        const uint32_t at = data + model_light_offset(k);
+        if (r.shown.w[k] != r.own.w[k] && ld32(at) == r.shown.w[k]) st32(at, r.own.w[k]);
+    }
+}
 }  // namespace
 }  // namespace interp
+static void restore_lights() {
+    using namespace interp;
+    for (const uint32_t data : g_held_lights)
+        if (const auto it = g_model_lights.find(data); it != g_model_lights.end()) put_back(data, it->second);
+    g_held_lights.clear();
+    if (g_model_lights.size() > 4096) g_model_lights.clear();  // other places' models
+}
+extern "C" void f_029763D8_orig(Cpu* c);
+extern "C" void hook_029763D8(Cpu* c) {
+    using namespace interp;
+    const uint32_t data = c->r[3];
+    f_029763D8_orig(c);
+    if (!g_lighting || data != g_lighting) return;
+    ModelLight now;
+    LightView view;
+    for (int k = 0; k < kModelLightWords; k++) now.w[k] = ld32(data + model_light_offset(k));
+    for (int k = 0; k < 12; k++) view.m[k] = float(ldf32(kViewMatrix + 4 * k));
+    if (record_pass()) {
+        LightRecord& r = g_model_lights[data];
+        r.at = g_records, r.light = now, r.view = view;
+        return;
+    }
+    const auto it = g_model_lights.find(data);
+    if (it == g_model_lights.end() || it->second.at + 1 != g_records) return;
+    LightRecord& r = it->second;
+    r.own = now;
+    r.shown = mix_lights(seen_from(r.light, r.view, view), now, pass_t());
+    if (r.held != g_passes) r.held = g_passes, g_held_lights.push_back(data);
+    for (int k = 0; k < kModelLightWords; k++)
+        if (r.shown.w[k] != now.w[k]) st32(data + model_light_offset(k), r.shown.w[k]);
+}
 extern "C" void f_02981728_orig(Cpu* c);
 extern "C" void hook_02981728(Cpu* c) {
     using namespace interp;
     const uint32_t data = c->r[5];
-    // (light data not marked 124 is worked out again inside the call)
-    if (!g_on || !g_n || data < 0x10000000 || data >= mem::kMem2End - 0x400 || ld8(data + 0x383) != 124) {
+    // (light data not marked 124 is worked out again inside the call, and shared by models)
+    if (!g_on || !g_n || g_lighting || data < 0x10000000 || data >= mem::kMem2End - 0x400 || ld8(data + 0x383) != 124) {
         f_02981728_orig(c);
         return;
     }
-    ModelLight now;
-    for (int k = 0; k < kModelLightWords; k++) now.w[k] = ld32(data + model_light_offset(k));
-    if (record_pass()) {
-        if (g_model_lights.size() > 4096) g_model_lights.clear();  // other places' models
-        g_model_lights[data] = {g_records, now};
-        f_02981728_orig(c);
-        return;
-    }
-    const auto it = g_model_lights.find(data);
-    if (it == g_model_lights.end() || it->second.at + 1 != g_records) {
-        f_02981728_orig(c);
-        return;
-    }
-    const ModelLight shown = mix_lights(it->second.light, now, pass_t());
-    for (int k = 0; k < kModelLightWords; k++)
-        if (shown.w[k] != now.w[k]) st32(data + model_light_offset(k), shown.w[k]);
+    // (a model of many parts comes here for each with the same data: blended from the game's values each time)
+    if (const auto it = g_model_lights.find(data); it != g_model_lights.end() && it->second.held == g_passes) put_back(data, it->second);
+    g_lighting = data;
     f_02981728_orig(c);
-    for (int k = 0; k < kModelLightWords; k++)
-        if (shown.w[k] != now.w[k] && ld32(data + model_light_offset(k)) == shown.w[k]) st32(data + model_light_offset(k), now.w[k]);
+    g_lighting = 0;
 }
 
 // JPAEmitterManager::draw(manager, draw info, group), from the painter at the start of a pass. Particles move only
@@ -940,6 +975,7 @@ static uint8_t g_wide_zoom = 0;
 extern "C" void f_02AD6EB0_orig(Cpu* c);
 extern "C" void hook_02AD6EB0(Cpu* c) {  // fpcDt_Handler
     restore_models();
+    restore_lights();
     if (g_hold) st8(0x1012B3C3, g_wide_zoom);
     if (!g_hold) f_02AD6EB0_orig(c);
 }

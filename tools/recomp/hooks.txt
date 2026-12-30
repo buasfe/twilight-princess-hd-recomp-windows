@@ -72,4 +72,5 @@
 02997968  # dKyr_evil_draw2
 0298AFBC  # dKyr_drawLenzflare
 02981728  # dKy: a model's light, before it is drawn
+029763D8  # dKy: the effects' share of a model's light, the last part of it
 029DB358  # dMenu_Fmap2DBack_c: the field map's width on screen

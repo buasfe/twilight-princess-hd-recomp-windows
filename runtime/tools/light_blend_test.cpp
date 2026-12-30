@@ -33,6 +33,32 @@ int main() {
     const ModelLight end = mix_lights(a, b, 1);  // the last picture of a step is the game's own
     for (int k = 0; k < kModelLightWords; k++) CHECK(end.w[k] == b.w[k]);
 
+    // THE FAULT, second part: the lights are kept as the camera sees them. Camera, model and lantern go 24 units a step together,
+    // so seen from the camera nothing moves: the light must not either (it swung by three quarters of a step, 30 times a second).
+    {
+        auto view = [](float turn, float z) {  // looks along -z from (0, 0, z), turned about y
+            const float c = std::cos(turn), s = std::sin(turn);
+            return LightView{{c, 0, -s, s * z, 0, 1, 0, 0, s, 0, c, -c * z}};
+        };
+        auto put = [](const LightView& v, float x, float y, float z) {
+            ModelLight l{};
+            for (int i = 0; i < 3; i++) l.w[i] = u(v.m[i * 4] * x + v.m[i * 4 + 1] * y + v.m[i * 4 + 2] * z + v.m[i * 4 + 3]), l.w[3 + i] = u(v.m[i * 4]);
+            return l;
+        };
+        for (float turn : {0.f, .1f}) {  // the camera going straight, and turning as it goes
+            const LightView at0 = view(0, 0);
+            const ModelLight was = put(at0, 5, 60, -107);
+            for (int phase = 0; phase < 4; phase++) {
+                const float t = (phase + 1) / 4.f;
+                const LightView v = view(turn * t, -24 * t);
+                const ModelLight step = put(v, 5, 60, -131), right = put(v, 5, 60, -107 - 24 * t), got = mix_lights(seen_from(was, at0, v), step, t);
+                for (int k = 0; k < 6; k++) CHECK(std::fabs(f(got.w[k]) - f(right.w[k])) < .01f);
+                if (turn == 0) CHECK(std::fabs(f(got.w[2]) + 107) < .01f);
+                if (phase == 0) CHECK(std::fabs(f(step.w[2]) - f(right.w[2])) > 17);
+            }
+        }
+    }
+
     // another light was chosen: nothing slides across the scene, and the other lights still blend
     ModelLight far = b;
     far.w[0] = u(5000), a.w[13] = u(10), far.w[13] = u(20);
