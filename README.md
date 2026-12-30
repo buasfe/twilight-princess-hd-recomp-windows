@@ -6,7 +6,7 @@ Windows Edition is a native Windows x86-64 Vulkan recompilation maintained by [b
 
 **[Download TwilightPrincessHD-Windows-Setup-x64.zip](https://github.com/buasfe/twilight-princess-hd-recomp-windows/releases/download/v0.1.0-windows-setup.1/TwilightPrincessHD-Windows-Setup-x64.zip)**
 
-This experimental Windows 11 x86-64 preview requires a compatible Vulkan driver, an internet connection for the first build, and your own copy of **Twilight Princess HD for Wii U, USA Rev 2 (v81)**.
+This Windows 11 x86-64 edition requires a compatible Vulkan driver, an internet connection for the first build, and your own copy of **Twilight Princess HD for Wii U, USA Rev 2 (v81)**.
 
 1. Extract the entire ZIP into a writable folder and open **Twilight Princess HD.exe**.
 2. Choose an install folder and point Setup at your Wii U game files. An extracted folder with **code**, **content** and **meta** is the simplest input.
@@ -34,11 +34,11 @@ The original source release is still available. [20th Anniversary Preview](https
 | --- | --- |
 | Windows and saves | The anniversary build was tested on Windows 11 with Vulkan, audio, save and reload, and Ordon gameplay, including 21:9 and 2× internal resolution. Later isolated installs generated, compiled and linked USA Rev 2 game code with the checksum-verified compiler. Launcher detection and a Vulkan smoke test passed on the final private integration package. |
 | Controllers and button prompts | Xbox Series input was tested in Wii U GamePad and Pro Controller modes. The maintainer also used a physical PS5 DualSense extensively and confirmed that controller input and PlayStation prompts work. F1 **Controls** manages controller mode, bindings, dead zones and prompt style. The controller fixes cover reconnects, input after closing F1 and idle menu scrolling. Binding-aware Xbox, PlayStation and Original Wii U prompts were visually checked in the Ordon HUD and Quest Log. Tests cover custom bindings and hotplug policy. Automatic PlayStation style selection on a physical DualSense still needs a dedicated check with F1 set to **Auto**. |
-| 60 FPS HUD and animation | In Windows/Vulkan previews, dialogue glow remained steady and Epona’s spur icons stayed in place. A later preview confirmed the reins no longer jumped between 60 FPS frames, with the original occasional clipping still visible. The 60, 120 and 240 FPS options interpolate presentation from the original 30 Hz gameplay clock. |
-| Ultrawide UI | The 21:9 dialogue glow and the farmer’s Yes/No selection markers were visually verified. The latest shared selection-coordinate change covers the Collection grid and startup controller selector, with focused tests for cursor anchors. A full visual pass across menus and additional aspect ratios remains open. |
+| 60 FPS HUD and animation | In Windows/Vulkan previews, dialogue glow remained steady and Epona’s spur icons stayed in place. A later preview confirmed the reins no longer jumped between 60 FPS frames, with the original occasional clipping still visible. At 120 FPS the forest that used to slow the game down was measured at full speed, and the lantern's light, the Twilight's squares and the HUD's button glow were checked picture by picture. The 60, 120 and 240 FPS options interpolate presentation from the original 30 Hz gameplay clock. |
+| Ultrawide UI | HUD, dialogue, item wheel, Collection, Golden Bugs, Fish Journal, quest log and maps were looked at in the game at 21:9, and the main menus at 16:10 and 32:9. Item-get screens, shops and Match Window at other shapes were not. |
 | Title-screen cinematics | Earlier isolated previews confirmed playback from a local GameCube ISO after the HD opening, a return to the opening and controller skipping with a DualSense. |
 
-The shared ultrawide selection change is included in this source. The intermittent white flash in the forest remains a known issue. Hardware and full-game progression coverage are limited.
+Changes and known issues of each version are in the [changelog](CHANGELOG.md). Hardware and full-game progression coverage are limited.
 
 ## Game files and compatibility
 

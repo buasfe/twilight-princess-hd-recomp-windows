@@ -83,7 +83,7 @@ def check_entry(name, data, problems):
 WINDOWS_REQUIRED = {
     "Twilight Princess HD.exe", "tools/bin/wwhd-extract.exe", "tools/python/python.exe",
     "tools/installer/setup.py", "tools/installer/toolchains.json", "sdk/manifest.json",
-    "portable.txt", "LICENSE", "SOURCE.txt", "CREDITS.md",
+    "portable.txt", "LICENSE", "SOURCE.txt", "CREDITS.md", "CHANGELOG.md",
 }
 WINDOWS_BINARIES = {"Twilight Princess HD.exe", "tools/bin/wwhd-extract.exe", "sdk/runtime/SDL3.dll"}
 

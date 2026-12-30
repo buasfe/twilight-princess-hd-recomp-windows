@@ -460,6 +460,7 @@ def main():
     copy(os.path.join(ROOT, "README.md"), os.path.join(pkg, "README.md"))
     if windows:
         copy(os.path.join(ROOT, "CREDITS.md"), os.path.join(pkg, "CREDITS.md"))
+        copy(os.path.join(ROOT, "CHANGELOG.md"), os.path.join(pkg, "CHANGELOG.md"))
         copy(os.path.join(ROOT, "docs", "title-attract-movie.md"), os.path.join(pkg, "docs", "title-attract-movie.md"))
         with open(os.path.join(pkg, "SOURCE.txt"), "w", encoding="utf-8") as f:
             f.write("MPL-2.0 source for this setup and runtime:\n"
