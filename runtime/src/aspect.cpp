@@ -486,6 +486,12 @@ void draw_wide(Cpu* c, uint32_t pane, uint32_t ctx, uint32_t parent, Saved& save
                     if (s > 0) set(pane + 0x54, ldf32(pane + 0x54) + hud_layout::part_shift(gx, lo <= hi ? (lo + hi) / 2 : x16, w) / s);
                     return f_02B34334_orig(c);
                 }
+    if (ld64(pane + 8) == 0x6D616769635F6EULL && ld64(parent + 8) == 0x6E5F62617365ULL) {  // magic_n in n_base
+        const double s = ldf32(parent + 0x78), px = ldf32(parent + 0x84), x = px + s * ldf32(pane + 0x54);
+        for (int i = 0; i < 3; i++) set(pane + 0x48 + 4 * i, ldf32(pane + 0x48 + 4 * i) * k);
+        if (s > 0) set(pane + 0x54, (hud_layout::middle_bar(x, w) - px) / s);
+        return f_02B34334_orig(c);
+    }
     const bool label = dpad_group(parent) && ld32(pane + 20) != kN43;  // the D-pad's labels ("Minimap", ...)
     const bool hud_text = text && !dpad_group(parent_of(parent)) && !unstretched(pane);
     const bool group = hud_group(pane);
@@ -591,6 +597,16 @@ extern "C" void hook_02A95A78(Cpu* c) {  // CPaneMgr::getGlobalVtx(Vec* out, CPa
         for (int i = 0; i < 3; i++) stf32(mtx + 4 * i, ldf32(mtx + 4 * i) * f);
         stf32(mtx + 12, 304 + (ldf32(mtx + 12) + moved - 304) * f);
     }
+}
+
+// The field map's width on screen (dMenu_Fmap2DBack_c): its layout width x 1012B378. setTvSize makes that number the screen's
+// shape over 608:448, which is the 2D layer's stretch as long as the screen is 448 high. On a taller one (16:10) it came out
+// 448 / height too narrow, and the rivers and roads ended a tenth of the map before its right edge.
+extern "C" void f_029DB358_orig(Cpu* c);
+extern "C" void hook_029DB358(Cpu* c) {
+    f_029DB358_orig(c);
+    const double high = ldf32(kHeight);
+    if (high > menu_layout::kHigh + 0.5) c->f[1].ps0 = c->f[1].ps1 = (float)menu_layout::map_width(c->f[1].ps0, high);
 }
 
 // The selection brackets' setPos(cursor, pane, x, y, scaled): from the screen to the 608-unit layout, as wide as the pane; a

@@ -31,6 +31,11 @@ static void covers(const std::vector<Strip>& v, double w, bool to_the_edges, con
 
 int main() {
     const double shapes[] = {808, 900, 1077, 1300, 1616};  // 16:9, in between (Match Window), 21:9, wider, 32:9
+    // the zoomed field map at 16:10 (808 x 498): its frame is 426 layout units wide, drawn at 566
+    const double drawn = 426 * 808.0 / 608, game = 426 * (808.0 / 498) / (608.0 / 448);
+    check(game < drawn * 0.91, "the fault: the map's rivers ended a tenth early");
+    check(std::fabs(map_width(game, 498) - drawn) < 1e-6, "the map is as wide as its frame at 16:10");
+    check(std::fabs(map_width(drawn, 448) - drawn) < 1e-6, "and unchanged on a screen 448 high");
     for (double w : shapes) {
         const double half = (w - 808) / 2;
         // the HUD: a button of the group at the upper right (x 647 at 16:9) keeps its distance from the right edge, a heart from
@@ -49,6 +54,10 @@ int main() {
                 check(std::fabs(shown(hud_layout::gauge_middle(picture + moved, moved, offset, w)) - (gauge + moved)) < 0.5, "the gauge stays by its picture", w);
                 if (w > 1000) check(shown(picture + moved) > 304 + w / 2, "the fault: it was beyond the screen's edge", w);
             }
+        for (double x16 : {224.0, 308.0, 392.0}) {  // the oil bar's left end, middle and right end at 16:9, and where the stretch put them
+            const double x = 304 + (x16 - 304) * w / 808;
+            check(std::fabs(hud_layout::middle_bar(x, w) - x16) < 1e-6, "the oil bar keeps its 16:9 shape in the middle", w);
+        }
         covers(strips(edge(w)), w, true, "a backdrop's strips cover the screen");
         for (const Strip& s : strips(edge(w))) check(near(std::fabs(s.p1 - s.p0), s.s1 - s.s0), "a backdrop is not stretched", w);
         for (const Plain& p : kPlain) {

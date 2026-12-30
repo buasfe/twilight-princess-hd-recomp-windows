@@ -17,6 +17,9 @@ constexpr double kPageL = kMid - kWide / 2;  // its left edge
 constexpr double kReach = kWide / 6;          // how far 21:9's edges are from the page's
 
 inline double edge(double w) { return std::max(0.0, (w - kWide) / 2); }  // the screen's edge, from the page's
+// The field map's width as the game works it out, layout width x (screen width / height) / (608 / 448), on a screen `high`
+// units high, to the width it is drawn at: layout width x screen width / 608.
+inline double map_width(double game, double high) { return game * high / kHigh; }
 inline double spread(double w) { return std::min(edge(w), kReach); }     // content opens up to 21:9's, and no further
 
 enum Mode {

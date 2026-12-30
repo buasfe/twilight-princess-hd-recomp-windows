@@ -22,4 +22,7 @@ inline double part_shift(double group, double shown16, double w) { return at_16x
 inline double gauge_middle(double middle, double moved, double offset, double w) {
     return kMid - offset + (middle - moved + offset - kMid) * kWide / w + moved * 608 / w;
 }
+// The bar in the top middle (the lantern's oil, magic, air; 'magic_n') is stretched to the screen's width whole: from its x on
+// screen to the one that keeps it, ends and all, as at 16:9. Its x scale goes with it, by kWide / w.
+inline double middle_bar(double x, double w) { return at_16x9(x, w); }
 }  // namespace hud_layout
