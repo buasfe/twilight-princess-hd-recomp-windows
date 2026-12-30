@@ -54,6 +54,7 @@
 
 #include "runtime.h"
 #include "build_info.h"
+#include "button_glyphs.h"
 #include "crashrec.h"
 #include "quit_prompt.h"
 #include "rumble.h"
@@ -113,6 +114,7 @@ enum : uint32_t {
     kSecGx2 = 'GX2 ',
     kSecAllocs = 'RALC',
     kSecDispatch = 'DSPT',
+    kSecGlyphs = 'GLYF',
     kSecMemory = 'MEM ',
 };
 
@@ -518,6 +520,9 @@ bool save_now(int slot) {
     w = Writer();
     save_dispatch(w);
     put_section(*payload, kSecDispatch, w);
+    w = Writer();
+    button_glyphs::ss_save(w);
+    put_section(*payload, kSecGlyphs, w);
     // memory last, written straight into the payload
     payload->u32(kSecMemory);
     size_t len_at = payload->b.size();
@@ -617,6 +622,8 @@ bool do_load(const std::shared_ptr<Snapshot>& s) {
     ax_ss_load(r);
     r = s->section(kSecGx2);
     gx2_ss_load(r);
+    r = s->section(kSecGlyphs);
+    button_glyphs::ss_load(r);
     aspect::ss_reset();
     interp::reset_rein_history();
     rumble::reset();     // an effect running before the load is not the restored game's

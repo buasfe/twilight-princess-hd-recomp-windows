@@ -8,6 +8,7 @@
 #include "prompt_art.h"
 #include "prompt_resources.h"
 #include "runtime.h"
+#include "savestate.h"
 #include "cemu_shim.h"
 #include "gx2_texture_regs.h"
 #include <array>
@@ -37,6 +38,7 @@ std::map<uint32_t,uint32_t> by_image;                       // a picture's addre
 std::map<std::string,std::vector<std::vector<uint8_t>>> known;  // what each button's picture was when it was loaded
 std::map<std::string,Picture> variants;
 prompt_art::Font font;
+uint32_t font_at=0;                                         // where the game had it
 std::atomic<bool> any{false};
 size_t made_bytes=0;
 bool tracing(){static const bool on=getenv("TPHD_GLYPH_TRACE")!=nullptr;return on;}
@@ -107,7 +109,7 @@ void loaded(uint32_t p,const std::string& name){
     if(!p)return;std::lock_guard lock(mutex);
     if(auto old=resources.find(p);old!=resources.end()&&(old->second.name!=name||memcmp(old->second.header.data(),mem::ptr(p),32)))forget(p);
     if(name=="rodan_b_24_22.bfn"&&!font.ready()&&ld32(p)==0x464F4E54){
-        const auto size=ld32(p+8);if(size>=32&&size<=8*1024*1024&&uint64_t(p)+size<=mem::kMem2End)font.load({mem::ptr(p),size});
+        const auto size=ld32(p+8);if(size>=32&&size<=8*1024*1024&&uint64_t(p)+size<=mem::kMem2End)font.load({mem::ptr(p),size}),font_at=p;
     }
     if(button_prompts::resource_rule(name).action<0){resources.erase(p);return;}
     Resource r{name,{}};memcpy(r.header.data(),mem::ptr(p),32);resources.insert_or_assign(p,std::move(r));
@@ -188,6 +190,39 @@ void refresh(float scale){
         sheet.shown=variant==variants.end()?Picture{}:variant->second;  // the game's own, rather than a button that is not the player's
         if(tracing())LOG("[glyph] %s: %s, %ux%u format %X at %08X",r.name.c_str(),prompt.caption.c_str(),w,h,format,image);
         sheet.applied=key;
+    }
+}
+void ss_save(ss::Writer& w){
+    std::lock_guard lock(mutex);
+    w.u32(font_at);w.u32(uint32_t(resources.size()));
+    for(const auto& [p,r]:resources){w.u32(p);w.str(r.name);w.bytes(r.header.data(),32);w.u8(r.fresh);}
+    w.u32(uint32_t(known.size()));
+    for(const auto& [name,list]:known){
+        w.str(name);w.u32(uint32_t(list.size()));
+        for(const auto& k:list){w.u32(uint32_t(k.size()));w.bytes(k.data(),k.size());}
+    }
+}
+void ss_load(ss::Reader& r){
+    if(r.at_end())return;
+    const uint32_t font_was=r.u32();std::map<uint32_t,Resource> had;std::map<std::string,std::vector<std::vector<uint8_t>>> pictures;
+    for(uint32_t n=r.u32();n&&r.ok;--n){
+        const uint32_t p=r.u32();Resource one{r.str(),{}};r.bytes(one.header.data(),32);one.fresh=r.u8()!=0;had.emplace(p,std::move(one));
+    }
+    for(uint32_t n=r.u32();n&&r.ok;--n){
+        auto& list=pictures[r.str()];
+        for(uint32_t k=r.u32();k&&r.ok;--k){
+            const uint32_t size=r.u32();if(size>1024*1024){r.ok=false;break;}
+            list.emplace_back(size);r.bytes(list.back().data(),size);
+        }
+    }
+    if(!r.ok)return;
+    std::lock_guard lock(mutex);
+    sheets.clear();by_image.clear();any.store(false,std::memory_order_release);
+    resources=std::move(had);
+    for(auto& [name,list]:pictures)for(auto& k:list){auto& mine=known[name];if(std::find(mine.begin(),mine.end(),k)==mine.end())mine.push_back(std::move(k));}
+    if(!font.ready()&&font_was&&font_was<mem::kMem2End-32&&ld32(font_was)==0x464F4E54){
+        const auto size=ld32(font_was+8);
+        if(size>=32&&size<=8*1024*1024&&uint64_t(font_was)+size<=mem::kMem2End&&font.load({mem::ptr(font_was),size}))font_at=font_was;
     }
 }
 }

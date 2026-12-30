@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include "button_glyphs.h"
 #include "button_prompts.h"
+#include "savestate.h"
 #include "cemu_shim.h"
 #include "gx2_texture_regs.h"
 #include <cassert>
@@ -91,5 +92,17 @@ int main(){
     m.keys[input_map::kB]={input_map::kNoKey,input_map::key_from_id("Space")};set(m,P::kKeyboard);assert(shown(button)==image);
     set(m,P::kOriginal);assert(shown(button)==image&&!memcmp(original.data(),mem::ptr(image),1024));
     assert(t->surface.width==16&&t->surface.height==16&&t->surface.imagePtr==image);
+
+    // THE FAULT (old and new buttons side by side after a save state): the game loads no button again after a state, so the list of
+    // its button pictures has to come with it.
+    m=input_map::Mapping::defaults();set(m,P::kXbox);assert(shown(button)==mine);
+    ss::Writer state;button_glyphs::ss_save(state);
+    strcpy((char*)mem::ptr(name),"im_rupee.bti");c.r[4]=name;hook_02B8BAF8(&c);button_glyphs::refresh(1);assert(shown(button)==image);  // forgotten here
+    ss::Reader none(nullptr,0);button_glyphs::ss_load(none);button_glyphs::refresh(1);assert(shown(button)==image);  // a state without the list
+    ss::Reader cut(state.b.data(),state.b.size()-1);button_glyphs::ss_load(cut);button_glyphs::refresh(1);assert(shown(button)==image);
+    ss::Reader back(state.b.data(),state.b.size());button_glyphs::ss_load(back);assert(back.ok&&back.at_end());
+    button_glyphs::refresh(1);assert(shown(button)==mine);
+    memset(mem::ptr(image),0x31,1024);button_glyphs::ss_load(back=ss::Reader(state.b.data(),state.b.size()));button_glyphs::refresh(1);
+    assert(shown(button)==image);  // and a picture that is not the button's is still left alone
     puts("button_glyphs_test: buttons replaced, reused memory left alone, bindings, styles, scale and Original restoration passed");
 }
