@@ -83,7 +83,8 @@ std::vector<uint8_t> render(const button_prompts::Prompt& prompt,const button_pr
         fx=.92f,fy=.92f;
         if(rule.badge==HudBadge::Face)fx=.81f,fy=.83f;
         if(rule.badge==HudBadge::Bumper||rule.badge==HudBadge::Trigger)fx=.99f,fy=.83f;
-        if(look.shape==Shape::Bumper)fy=std::min(fy,.60f);
+        if(rule.badge==HudBadge::Shoulder)fx=w*10>h*18?.80f:.72f,fy=w*10>h*18?.74f:.57f;  // a shadow all round
+        else if(look.shape==Shape::Bumper)fy=std::min(fy,.60f);
         if(look.shape==Shape::Round)fx=fy=std::min(fx,fy);
     }else look.ink={1,1,1},look.dimmed=false;  // a letter alone: the game colours it
     const bool own=look.mark!=Mark::Text||glyph_art::drawable(look.text);

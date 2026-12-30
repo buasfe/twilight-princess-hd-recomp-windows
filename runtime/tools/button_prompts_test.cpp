@@ -42,6 +42,9 @@ int main(){
     assert(resource_rule("tr_zr_btn_01.bti").action==kZR&&resource_rule("tr_zr_btn_01.bti").badge==HudBadge::Trigger);
     assert(resource_rule("tr_cross_btn.bti").action<0);
     assert(resource_rule("some/icon/font_40.bti").action==kB);
+    for(const char* n:{"btnL.bti","btnl.bti","buttonL.bti","button_L.bti"})assert(resource_rule(n).action==kL&&resource_rule(n).badge==HudBadge::Shoulder);
+    for(const char* n:{"btn_r.bti","buttonR.bti","button_r.bti"})assert(resource_rule(n).action==kR&&resource_rule(n).framed);
+    for(const char* n:{"button.bti","button1.bti","button2.bti","button_combo.bti","button_selitem.bti","minmap_buttons.bti"})assert(resource_rule(n).action<0);
     for(const char* unrelated:{"font_13.bti","font_54.bti","font_55.bti","tt_zelda_button_ab_maru.bti","mybutton_a_text.bti"})assert(resource_rule(unrelated).action<0);
     puts("button_prompts_test: families, hotplug, virtual duplicates, actual bindings, overrides and persistence passed");
 }

@@ -2,7 +2,7 @@
 #include "input_map.h"
 #include <string_view>
 namespace button_prompts {
-enum class HudBadge { None, Face, Bumper, Trigger };
+enum class HudBadge { None, Face, Bumper, Trigger, Shoulder };
 struct ResourceRule {int action=-1;bool framed=false;HudBadge badge=HudBadge::None;bool dimmed=false;};
 // TP HD USA Rev 2 names verified from LayoutRevo and its COutFont table. In particular
 // GC-era names survive: font_02 is X, font_03 Y, font_06/37 ZL, font_59 ZR.
@@ -25,6 +25,15 @@ inline ResourceRule resource_rule(std::string_view name){
     for(const auto& pair:badges)
         if(name==pair.normal||name==pair.dimmed)
             return {pair.action,true,pair.shape,name==pair.dimmed};
+    // The HD menus' long shoulder buttons, in pictures of their own: the item wheel, the map, the letters and the stamps.
+    // (The archives have these names in small letters, the layouts in mixed ones.)
+    const auto same=[&](std::string_view t){
+        if(name.size()!=t.size())return false;
+        for(size_t n=0;n<t.size();++n)if((name[n]>='A'&&name[n]<='Z'?char(name[n]+32):name[n])!=t[n])return false;
+        return true;
+    };
+    if(same("btnl.bti")||same("buttonl.bti")||same("button_l.bti"))return {kL,true,HudBadge::Shoulder};
+    if(same("btn_r.bti")||same("buttonr.bti")||same("button_r.bti"))return {kR,true,HudBadge::Shoulder};
     if(name=="tt_zelda_button_l_text.bti")return {kL,false};
     if(name=="tt_zelda_button_a_text.bti"||name=="tt_zelda_button_a_8ia.bti")return {kA,false};
     if(name=="tt_zelda_button_b_text.bti")return {kB,false};
