@@ -2230,6 +2230,7 @@ static void init_device(std::vector<const char *> extensions,
   vk::select_renderer();
   set_graphics_feature_available(GraphicsFeature::Anisotropy,
                                  R.enabledFeatures.samplerAnisotropy);
+  set_graphics_feature_available(GraphicsFeature::LodBias, R.samplerMipLodBias);
   if (const char* path = getenv("WWHD_CAPTURE_PATH")) {
     const char* frame = getenv("WWHD_CAPTURE");
     request_tv_dump(path, frame ? std::max(0, atoi(frame)) : 120);

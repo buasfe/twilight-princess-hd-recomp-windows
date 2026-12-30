@@ -9,7 +9,7 @@
 // (1012C89C, 0.9), cuts each to twentieths and packs them into the fog constants as opacity + 21 * reach. Reduced
 // halves the opacity (0.45), Off makes it 0; only that function reads the float, and it is put back after the call.
 // Cemu's TP HD "Distant Fog" pack writes the same float (21.0 there is no fog: the excess spills into the reach).
-// Texture sharpness is the Metal renderer's (metal_draw.mm: add_lod_bias); Cemu's TP HD pack biases the textures'
+// Texture sharpness: both renderers (Metal: add_lod_bias, Vulkan: the samplers' bias); Cemu's TP HD pack biases the textures'
 // LOD by -0.5 or -1 for play.
 #include "look.h"
 

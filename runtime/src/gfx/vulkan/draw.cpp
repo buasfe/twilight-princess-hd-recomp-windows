@@ -13,6 +13,7 @@
 #include "uniform_snapshot.h"
 #include "index_conversion.h"
 #include "vertex_history.h"
+#include "look.h"
 #include "vertex_snapshot_history.h"
 #include <algorithm>
 #include <array>
@@ -1015,6 +1016,7 @@ struct SamplerMemo {
   std::array<uint32_t, 3> words{};
   bool compare = false, integer = false, forceAniso = false;
   VkSampler value = VK_NULL_HANDLE;
+  float sharper = 0;
   bool matches(VkDevice nextDevice, const uint32_t* nextWords,
                bool nextCompare, bool nextInteger, bool nextForceAniso) const {
     return value && device == nextDevice && compare == nextCompare &&
@@ -1037,14 +1039,16 @@ VkSampler sampler(const uint32_t *words, bool compare, bool integer, bool allowA
   }();
   const bool forceAniso = allowAniso && aniso_enabled();
   const bool stats = preparation_stats_enabled();
+  // F1's texture sharpness, for the same textures: the game's own, with mip levels
+  const float sharper = allowAniso && R.samplerMipLodBias ? look::lod_bias() : 0.f;
   if (stats) ++R.cpuPreparation.samplerRequests;
-  if (memo && samplerMemo.matches(R.device, words, compare, integer, forceAniso)) {
+  if (memo && samplerMemo.matches(R.device, words, compare, integer, forceAniso) && samplerMemo.sharper == sharper) {
     if (stats) ++R.cpuPreparation.samplerMemoHits;
     return samplerMemo.value;
   }
   if (stats) ++R.cpuPreparation.samplerMapLookups;
   auto remember = [&](VkSampler value) {
-    if (memo) samplerMemo.remember(R.device, words, compare, integer, forceAniso, value);
+    if (memo) samplerMemo.remember(R.device, words, compare, integer, forceAniso, value), samplerMemo.sharper = sharper;
     return value;
   };
   std::string key(reinterpret_cast<const char *>(words), 12);
@@ -1052,6 +1056,7 @@ VkSampler sampler(const uint32_t *words, bool compare, bool integer, bool allowA
   key.push_back(integer);
   key.push_back(forceAniso);
   static std::unordered_map<std::string, VkSampler> cache;
+  key.append(reinterpret_cast<const char *>(&sharper), sizeof sharper);
   if (auto it = cache.find(key); it != cache.end())
     return remember(it->second);
   LATTE_SQ_TEX_SAMPLER_WORD0_0 w;
@@ -1092,7 +1097,7 @@ VkSampler sampler(const uint32_t *words, bool compare, bool integer, bool allowA
   ci.addressModeU = addr(static_cast<uint32_t>(w.get_CLAMP_X()));
   ci.addressModeV = addr(static_cast<uint32_t>(w.get_CLAMP_Y()));
   ci.addressModeW = addr(static_cast<uint32_t>(w.get_CLAMP_Z()));
-  ci.mipLodBias = std::clamp(float(w1.get_LOD_BIAS()) / 64.f,
+  ci.mipLodBias = std::clamp(float(w1.get_LOD_BIAS()) / 64.f + sharper,
                              -R.properties.limits.maxSamplerLodBias,
                              R.properties.limits.maxSamplerLodBias);
   if (!R.samplerMipLodBias && ci.mipLodBias != 0) {

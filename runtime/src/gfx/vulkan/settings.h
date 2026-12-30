@@ -10,7 +10,7 @@ bool fxaa_enabled();
 void set_fxaa(bool enabled);
 int scale_filter(); // 0 smooth, 1 sharp, 2 integer
 void set_scale_filter(int filter);
-enum class GraphicsFeature { Anisotropy, FXAA, ScaleFilter, Count };
+enum class GraphicsFeature { Anisotropy, FXAA, ScaleFilter, LodBias, Count };
 bool graphics_feature_available(GraphicsFeature feature);
 void set_graphics_feature_available(GraphicsFeature feature, bool available = true);
 // Presentation (swapchain present mode): 0 vsync (FIFO, default), 1 low latency (MAILBOX),
