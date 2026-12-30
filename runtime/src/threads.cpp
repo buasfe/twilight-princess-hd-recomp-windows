@@ -664,7 +664,13 @@ void init(const LoadedModule& m) {
     }
 }
 
+// The word __ghs_flock_ptr answers with, asked for at every stdio call and read once: zero, "no lock". One for all, made before
+// the game's threads run. A new one each time was never given back, and fell before or after another thread's lock by
+// chance, so that a save state of one session could be refused in the next ("laid out differently").
+static uint32_t g_flock_word = 0;
+
 void run_main(const LoadedModule& m, int argc, uint32_t argv) {
+    g_flock_word = mem::runtime_alloc(4);
     uint32_t stack_size = std::max<uint32_t>(m.stack_size, 0x100000);
     uint32_t stack = mem::runtime_alloc(stack_size, 0x100);
     uint32_t t = mem::runtime_alloc(osthread::kSize, 8);
@@ -939,7 +945,7 @@ HLE(coreinit, __ghs_mtx_lock) { mutex_lock(ld32(arg(c, 0))); }
 HLE(coreinit, __ghs_mtx_unlock) { mutex_unlock(ld32(arg(c, 0))); }
 HLE(coreinit, __ghs_flock_file) { mutex_lock(0xC0FFEE10); }
 HLE(coreinit, __ghs_funlock_file) { mutex_unlock(0xC0FFEE10); }
-HLE(coreinit, __ghs_flock_ptr) { ret(c, mem::runtime_alloc(4)); }
+HLE(coreinit, __ghs_flock_ptr) { ret(c, threads::g_flock_word); }
 HLE(coreinit, __ghs_flock_destroy) {}
 
 // OSEvent. Like Cafe OS, a signal wakes the threads waiting at that moment (a manual-reset event:
