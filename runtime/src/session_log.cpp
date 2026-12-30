@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <psapi.h>
 
+namespace interp { uint64_t logic_steps(); uint64_t passes_left_out(); }
 namespace session_log {
 namespace {
 constexpr size_t kKeep = 10;
@@ -74,8 +75,11 @@ void frame() {
     if (seconds < 60) return;
     PROCESS_MEMORY_COUNTERS_EX m{};
     K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m), sizeof m);
-    LOG("[session] %.1f fps, longest frame %.0f ms, %d over 50 ms; memory %zu MB", frames / seconds, worst, slow,
-        size_t(m.PrivateUsage >> 20));
+    static uint64_t steps = 0, left_out = 0;  // the game's speed: 29.97 logic steps a second are 100%
+    const uint64_t s = interp::logic_steps(), l = interp::passes_left_out();
+    LOG("[session] %.1f fps, longest frame %.0f ms, %d over 50 ms; game speed %.0f%%, %llu pictures left out; memory %zu MB",
+        frames / seconds, worst, slow, (s - steps) / seconds / 29.97 * 100, (unsigned long long)(l - left_out), size_t(m.PrivateUsage >> 20));
+    steps = s, left_out = l;
     minute = now, frames = slow = told = 0, worst = 0;
 }
 

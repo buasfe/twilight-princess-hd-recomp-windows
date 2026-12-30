@@ -26,6 +26,7 @@ struct Surface {
  std::unordered_map<uint32_t,VkImageView> sampledViews;
  uint32_t addr=0,mipAddr=0,width=0,height=0,slices=1,pitch=0,mips=1,format=0,dim=1,tileMode=0,swizzle=0;
  bool isDepth=false,gpuWritten=false,dirty=true;
+ bool uploaded=false;  // the image holds guest memory's texels as of contentHash
  uint64_t writeSeq=0,contentHash=0,lastCheckedFrame=~0ull,sparseHash=0;
  bool formatViews=false; // another surface at this address has the same texel bits in another format (adopt_newer_alias)
  uint64_t writtenBackSeq=0; // writeSeq when last written back to guest memory (linear surfaces, write_back_linear_targets)
@@ -201,7 +202,7 @@ void quit_request(const char* from);  // quit_sdl.cpp: quits, or asks first whil
 void quit_poll();                     // main loop
 float res_scale();void set_res_scale(float);void latch_res_scale();
 uint64_t next_write_seq();
-inline void mark_gpu_written(Surface* s){s->gpuWritten=true;s->writeSeq=next_write_seq();}
+inline void mark_gpu_written(Surface* s){s->gpuWritten=true;s->uploaded=false;s->writeSeq=next_write_seq();}
 }
 
 namespace gfxvk { void reset_feedback_images(); } // Call before device teardown, then drain retirements.

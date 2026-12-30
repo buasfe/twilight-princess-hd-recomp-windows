@@ -16,9 +16,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +34,7 @@
 #include "mods/mods.h"
 #include "mods/packages.h"
 #include "mods/photo.h"
+#include "pass_clock.h"
 #include "runtime.h"
 #include "savestate.h"
 
@@ -92,6 +95,9 @@ int vsync_rate() { return g_on ? frames_per_step() / 2 : 1; }
 
 // logic steps so far (test scenarios and profiles run on game time): one per logic pass's swap
 static std::atomic<uint64_t> g_steps{0};
+static PassClock g_clock;  // main thread
+static std::atomic<uint64_t> g_left_out{0};
+uint64_t passes_left_out() { return g_left_out.load(std::memory_order_relaxed); }
 uint64_t logic_steps() { return g_steps.load(std::memory_order_relaxed); }
 void step_done() {  // GX2SwapScanBuffers, game thread
     if (!g_hold) mods::packages::frame(++g_steps);
@@ -140,7 +146,8 @@ float dist(const float* a, const float* b) {
 // distance from the center changing by over a tenth in a step, far more than in the step before (the camera's
 // collision pulling it in; Link running at the camera closes 30 units of 250 every step, and blends). Orbits keep
 // the eye on the arc: its direction from the center and its distance blend separately.
-struct CamPrev { Cam s{}; bool valid = false, cut = false; float last_step = 0, last_pull = 0; };
+struct CamPrev { Cam s{}; uint64_t pass = 0;  // the record pass that recorded it
+    bool valid = false, cut = false; float last_step = 0, last_pull = 0; };
 float lerp(float a, float b, float t) { return a + (b - a) * t; }
 // the step's cut decision (logic pass); its hold passes reuse it
 void decide_cut(CamPrev& p, const Cam& a, const Cam& b) {
@@ -268,26 +275,40 @@ void f_028E13CC_orig(Cpu* c);
 void f_02B5CF50_orig(Cpu* c);
 }
 
+// debug: WWHD_TEST_CAMERA=1 writes the camera of every picture to camera.tsv: time (s), logic step, pass, passes, eye, center
+static void trace_camera(uint32_t v) {
+    using namespace interp;
+    static std::FILE* const f = getenv("WWHD_TEST_CAMERA") ? std::fopen("camera.tsv", "w") : nullptr;
+    if (!f) return;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::fprintf(f, "%.6f\t%llu\t%d\t%d", now, (unsigned long long)logic_steps(), g_phase, g_n);
+    for (uint32_t o : {kEye, kCenter})
+        for (int i = 0; i < 3; i++) std::fprintf(f, "\t%.4f", ldf32(v + o + 4 * i));
+    std::fputc('\n', f);
+}
 // camera_draw(camera_process_class*). The view's aspect comes from the game's screen aspect (1012B374, aspect.cpp)
 // each draw: the camera copies it only when it is made (028D7578), so a changed aspect reaches the 3D view at once.
 static void draw_camera(Cpu* c) {
     using namespace interp;
     const uint32_t v = c->r[3];
     st32(v + 0xD4, ld32(0x1012B374));
-    if (!g_on) return f_028E13CC_orig(c);
+    if (!g_on) return trace_camera(v), f_028E13CC_orig(c);
     CamPrev& p = g_cams[v];
     const Cam cur = read_cam(v);
     if (record_pass()) {  // exact: the next step's "before"
         p.s = cur;
         p.valid = true;
+        p.pass = g_records;
+        trace_camera(v);
         return f_028E13CC_orig(c);
     }
-    if (!p.valid) return f_028E13CC_orig(c);
+    if (!p.valid || p.pass + 1 != g_records) return trace_camera(v), f_028E13CC_orig(c);
     if (!g_hold) decide_cut(p, p.s, cur);
     Cam mid;
     const bool blended = blend_cam(p, p.s, cur, pass_t(), mid);
     if (blended) write_cam(v, mid);
     stf32(v + kTrim, lerp(p.s.trim, cur.trim, pass_t()));  // the bars slide in and out between steps, cut or not
+    trace_camera(v);
     f_028E13CC_orig(c);
     if (blended) write_cam(v, cur);
     stf32(v + kTrim, cur.trim);
@@ -737,7 +758,16 @@ extern "C" void site_02AF0EDC(Cpu* c) {
     // the next pass of the step (after the logic pass: hold pass 1; after hold pass N: the next logic pass); a
     // change of rate starts over with a logic pass
     const int n = g_on && !gx2::turbo() ? frames_per_step() - 1 : 0;  // turbo: logic passes only
-    g_phase = n > 0 && n == g_n && g_phase < g_n ? g_phase + 1 : 0;
+    static const bool keep_time = !getenv("WWHD_NO_PASS_DROP");
+    // debug: WWHD_TEST_PASS_MS=n makes every pass n ms longer
+    static const double slower = getenv("WWHD_TEST_PASS_MS") ? atof(getenv("WWHD_TEST_PASS_MS")) : 0;
+    if (slower > 0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(slower));
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int next = g_clock.next(now, g_phase, n, 2 * 0.016683333);  // two of gx2_core.cpp's vsyncs
+    g_left_out.store(g_clock.left_out, std::memory_order_relaxed);
+    const int last = g_phase;
+    g_phase = keep_time && !gx2::uncapped() ? next : n > 0 && n == g_n && g_phase < g_n ? g_phase + 1 : 0;
+    if (g_phase == 0 && n > 0 && n == g_n && last < n) g_records++;  // no record pass: the new step has no "before"
     g_n = n;
     g_hold = g_phase > 0;
     if (g_hold) return;

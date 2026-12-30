@@ -1012,7 +1012,9 @@ void upload_surface(Surface* s) {
     uint64_t hash=1469598103934665603ull;
     for(uint32_t level=0;level<levels;++level)
         hash=(hash^content_hash(mem::ptr(ranges[level].first),size_t(ranges[level].second)))*1099511628211ull;
-    if(!s->dirty&&hash==s->contentHash)return;
+    // The game announces whole ranges every frame (GX2Invalidate) without having written to them. Decoding their unchanged
+    // textures again took 6 ms of a 120 fps frame's 8 in some places, and the game ran in slow motion there.
+    if(s->uploaded&&hash==s->contentHash){s->dirty=false;return;}
     end_encoder();transition_image(s,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     for(uint32_t level=0;level<s->mips;++level) {
         std::vector<uint8_t> data;uint32_t w,h,slices;decode_level(s,level,mip_base(s,level),data,w,h,slices);
@@ -1038,7 +1040,7 @@ void upload_surface(Surface* s) {
         defer_buffer(staging);
     }
     transition_image(s,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    s->contentHash=hash;s->writeSeq=next_write_seq();s->dirty=false;++g_stat_uploads;
+    s->contentHash=hash;s->writeSeq=next_write_seq();s->dirty=false;s->uploaded=true;++g_stat_uploads;
 }
 void clear_color(const uint32_t*,uint32_t cb,const float rgba[4]) {
     uint32_t first,num;auto* s=surface_from_color_buffer(cb,&first,&num);if(!s)return;
