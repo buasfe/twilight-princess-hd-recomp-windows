@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import struct
 import sys
 import tempfile
@@ -436,6 +437,32 @@ class Recipe(unittest.TestCase):
                                           (8, 2*gib, 1), (8, None, 2), (2, 12*gib, 2)):
             with self.subTest(cpus=cpus, available=available):
                 self.assertEqual(setup.windows_jobs(cpus, available), expected)
+
+
+class DownloadCertificates(unittest.TestCase):
+    """An expired certificate in the Windows stores must not get in the way of a valid server."""
+
+    def certs(self, not_after, trust=True):
+        probe = mock.Mock()
+        probe.get_ca_certs.return_value = [{"notAfter": not_after}]
+        stores = {"CA": [(b"der", "x509_asn", trust)], "ROOT": []}
+        with mock.patch.object(setup.ssl, "enum_certificates", stores.get, create=True), \
+                mock.patch.object(setup.ssl, "SSLContext", return_value=probe):
+            return setup.windows_ca_certs()
+
+    def test_expired_left_out(self):
+        self.assertEqual(self.certs("Sep 15 16:00:00 2025 GMT"), [])
+
+    def test_valid_kept(self):
+        self.assertEqual(self.certs("Jan  1 00:00:00 2999 GMT"), [b"der"])
+
+    def test_other_purpose_left_out(self):
+        self.assertEqual(self.certs("Jan  1 00:00:00 2999 GMT", trust={"1.3.6.1.5.5.7.3.3"}), [])
+
+    def test_server_still_verified(self):
+        ctx = setup.https_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
 
 
 class Arch(unittest.TestCase):
