@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import filecmp
+import ssl
 import subprocess
 import sys
 import struct
@@ -658,6 +659,39 @@ def load_toolchains():
         return json.load(f)
 
 
+def windows_ca_certs():
+    """The certificates (DER) Windows trusts for servers, without the expired ones. Python also loads the store of
+    intermediate certificates, and OpenSSL prefers a stored one to the one the server sends: an expired copy
+    there (an old ISRG Root X2, for example) makes a valid server fail with "certificate has expired"."""
+    certs = []
+    for store in ("CA", "ROOT"):
+        try:
+            entries = ssl.enum_certificates(store)
+        except PermissionError:
+            continue
+        for der, encoding, trust in entries:
+            if encoding != "x509_asn" or not (trust is True or ssl.Purpose.SERVER_AUTH.oid in trust):
+                continue
+            probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            try:
+                probe.load_verify_locations(cadata=der)
+            except ssl.SSLError:
+                continue  # not readable by OpenSSL
+            if all(ssl.cert_time_to_seconds(c["notAfter"]) > time.time() for c in probe.get_ca_certs()):
+                certs.append(der)
+    return certs
+
+
+def https_context():
+    """Python's default checks of the server's certificate; on Windows without expired stored certificates."""
+    certs = windows_ca_certs() if IS_WIN else []
+    if not certs:
+        return ssl.create_default_context()
+    ctx = ssl.create_default_context(cadata=b"".join(certs))
+    ctx.set_default_verify_paths()  # SSL_CERT_FILE and SSL_CERT_DIR, as in the default context
+    return ctx
+
+
 def download(url, dst, sha256, size_hint, label):
     """Downloads url to dst with a progress bar and checks the SHA-256 before keeping it."""
     tmp = dst + ".part"
@@ -665,7 +699,7 @@ def download(url, dst, sha256, size_hint, label):
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "wwhd-setup"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        with urllib.request.urlopen(req, timeout=60, context=https_context()) as r, open(tmp, "wb") as f:
             total = int(r.headers.get("Content-Length") or size_hint or 0)
             pr = Progress(label)
             done = 0
